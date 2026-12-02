@@ -324,6 +324,16 @@ class FiltersKeptTests(AuditFlowTestCase):
         approved = self.client.post('/dashboard/', {'action': 'approve_all', 'entry_id': self.e1.id, 'next': panel['next_foodics']})
         self.assertEqual(approved.url, panel['next_foodics'])
 
+    def test_branch_stays_listed_after_its_shifts_leave_the_stage(self):
+        """Filtered on Sales Review: after Approve Shifts the branch must still be there,
+        so its calendar opens on Close Day (Foodics)."""
+        self.login('audit')
+        panel = self.panel()
+        self.client.post('/dashboard/', {'action': 'approve_all', 'entry_id': self.e1.id, 'next': panel['next_foodics']})
+        self.assertNotContains(self.client.get('/dashboard/?' + self.FILTERS), f'data-branch-id="{self.branch.id}"')
+        back = self.client.get(f'/dashboard/?{self.FILTERS}&cal_branch={self.branch.id}&cal_focus=foodics')
+        self.assertContains(back, f'data-branch-id="{self.branch.id}"')
+
     def test_request_decision_keeps_the_filters(self):
         DayClose.objects.create(branch=self.branch, date=self.day, expected_foodics=70)
         request = ShiftEntry.objects.create(branch=self.branch, date=self.day, shift='2', is_archived=True,

@@ -1415,8 +1415,12 @@ def dashboard_view(request):
         stage_counts[st] += 1
     valid_stages = {value for value, _ in ENTRY_STAGES}
     selected_stages = [v for v in request.GET.getlist('stage') if v in valid_stages]
+    # Back from an approve card (?cal_branch=): that branch stays in the list even when its
+    # shifts just left the filtered stage, so its calendar reopens on the Close Day box.
+    cal_branch = request.GET.get('cal_branch', '')
     if selected_stages:
-        staged = [(e, st) for e, st in staged if st in selected_stages]
+        staged = [(e, st) for e, st in staged
+                  if st in selected_stages or str(e.branch_id) == cal_branch]
 
     # One line per branch that has shifts under the filters; opening it loads the branch's
     # calendar (branch_calendar_view). The line shows those shifts' Sales Actual.
