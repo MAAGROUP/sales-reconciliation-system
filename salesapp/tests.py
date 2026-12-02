@@ -7,7 +7,7 @@ import datetime
 from django.contrib.auth.models import User
 from django.test import TestCase
 
-from .models import ActivityLog, Branch, CollectorHandover, DayClose, ShiftEntry, UserProfile
+from .models import ActivityLog, Branch, CollectorHandover, DayClose, ShiftEntry, ShiftOpening, UserProfile
 
 ROLES = ('waiter', 'collector', 'audit', 'manager', 'sales_manager', 'admin', 'it')
 
@@ -275,3 +275,204 @@ class AccessTests(AuditFlowTestCase):
             self.login(role)
             for url in urls:
                 self.assertEqual(self.client.get(url).status_code, 200, f'{role} {url}')
+
+
+class WaiterDraftTests(AuditFlowTestCase):
+    """What the waiter types is kept in the browser, so an error reload loses nothing; a sent report clears it."""
+
+    def test_form_keeps_a_draft_per_user(self):
+        self.login('waiter')
+        key = f"entryDraft:{self.users['waiter'].id}"
+        response = self.client.get('/')
+        self.assertContains(response, key)
+        self.assertContains(response, 'Your typed entries were brought back.')
+
+    def test_submitted_page_removes_the_draft(self):
+        self.login('waiter')
+        key = f"entryDraft:{self.users['waiter'].id}"
+        self.assertContains(self.client.get('/?submitted=TST-1'), f"localStorage.removeItem('{key}')")
+        self.assertNotContains(self.client.get('/?submitted=TST-1'), "Back to today's form")   # a normal day: just the number
+
+    def test_too_big_file_is_refused_before_the_view(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from .decorators import MAX_UPLOAD_BYTES
+        self.login('waiter')
+        big = SimpleUploadedFile('photo.jpg', b'x' * (MAX_UPLOAD_BYTES + 1), content_type='image/jpeg')
+        response = self.client.post('/', {'shift': '1', 'notes_files': big}, HTTP_REFERER='/', follow=True)
+        self.assertContains(response, 'is larger than 10 MB')
+        self.assertEqual(ShiftEntry.objects.filter(date=self.today).count(), 0)
+
+
+class FiltersKeptTests(AuditFlowTestCase):
+    """An approve done on a filtered Audit page lands back on the same filtered list."""
+    FILTERS = 'shift_filter=1&branch_filter=Test+Branch&stage=awaiting_sales'
+
+    def test_dashboard_hands_its_filters_to_the_calendar(self):
+        self.login('audit')
+        response = self.client.get('/dashboard/?' + self.FILTERS)
+        self.assertContains(response, 'keep=shift_filter%3D1%26branch_filter%3DTest%2BBranch%26stage%3Dawaiting_sales')
+
+    def test_calendar_approve_returns_with_the_filters(self):
+        self.login('audit')
+        day = self.day
+        response = self.client.get(f'/dashboard/calendar/?branch={self.branch.id}&month={day:%Y-%m}&day={day.isoformat()}'
+                                   '&keep=' + self.FILTERS.replace('&', '%26').replace('=', '%3D') + '%26cal_day%3Dx')
+        panel = response.context['panel']
+        self.assertTrue(panel['next_foodics'].startswith('/dashboard/?' + self.FILTERS + '&cal_branch='))
+        self.assertNotIn('cal_day=x', panel['next'])                # only the list filters are carried
+        self.assertContains(response, '/dashboard/?' + self.FILTERS.replace('&', '&amp;') + '&amp;entry_id=')
+        approved = self.client.post('/dashboard/', {'action': 'approve_all', 'entry_id': self.e1.id, 'next': panel['next_foodics']})
+        self.assertEqual(approved.url, panel['next_foodics'])
+
+    def test_request_decision_keeps_the_filters(self):
+        DayClose.objects.create(branch=self.branch, date=self.day, expected_foodics=70)
+        request = ShiftEntry.objects.create(branch=self.branch, date=self.day, shift='2', is_archived=True,
+                                            request_status='pending', request_reason='Day already closed')
+        self.login('audit')
+        response = self.client.post(f'/dashboard/?{self.FILTERS}&entry_id={request.id}',
+                                    {'action': 'request_decision', 'entry_id': request.id,
+                                     'decision': 'reject', 'reject_note': 'Duplicate'})
+        self.assertIn(self.FILTERS, response.url)
+        self.assertTrue(response.url.endswith('#requestCard'))
+
+
+class ArchiveRuleTests(AuditFlowTestCase):
+    """A shift can be archived only before its cash is counted and before its day is closed —
+    after that its money is in the day close and the bank deposits."""
+
+    def archive(self, entry):
+        return self.client.post(f'/entries/{entry.id}/archive/', HTTP_REFERER='/dashboard/')
+
+    def test_open_shift_can_be_archived_and_back(self):
+        self.login('audit')
+        self.archive(self.e1)
+        self.e1.refresh_from_db()
+        self.assertTrue(self.e1.is_archived)
+        self.archive(self.e1)
+        self.e1.refresh_from_db()
+        self.assertFalse(self.e1.is_archived)
+
+    def test_closed_day_cannot_be_archived(self):
+        DayClose.objects.create(branch=self.branch, date=self.day, expected_foodics=70)
+        self.login('audit')
+        self.archive(self.e1)
+        self.e1.refresh_from_db()
+        self.assertFalse(self.e1.is_archived)
+        self.assertNotContains(self.calendar(), 'Archive ' + self.e1.reference_id)
+
+    def test_counted_cash_cannot_be_archived(self):
+        ShiftEntry.objects.filter(id=self.e1.id).update(collector_approved=True)
+        self.e1.refresh_from_db()
+        self.assertIn('collector', self.e1.archive_block_reason())
+        self.login('audit')
+        self.archive(self.e1)
+        self.e1.refresh_from_db()
+        self.assertFalse(self.e1.is_archived)
+
+    def test_archived_shift_comes_back_even_after_close(self):
+        ShiftEntry.objects.filter(id=self.e1.id).update(is_archived=True)
+        DayClose.objects.create(branch=self.branch, date=self.day, expected_foodics=70)
+        self.login('audit')
+        self.archive(self.e1)
+        self.e1.refresh_from_db()
+        self.assertFalse(self.e1.is_archived)
+
+    def test_unarchive_refused_when_the_shift_was_resent(self):
+        ShiftEntry.objects.filter(id=self.e1.id).update(is_archived=True)
+        ShiftEntry.objects.create(branch=self.branch, date=self.day, shift='1', cash_counts={'10': 1})
+        self.login('audit')
+        self.archive(self.e1)
+        self.e1.refresh_from_db()
+        self.assertTrue(self.e1.is_archived)
+
+
+class ShiftOpeningTests(AuditFlowTestCase):
+    """Audit opens a missed shift of an earlier day; the waiter sends it once, within 24 hours."""
+
+    def setUp(self):
+        super().setUp()
+        self.e2.is_archived = True          # yesterday's shift 2 is missing
+        self.e2.save(update_fields=['is_archived'])
+
+    def open_shift(self, date=None, shift='2'):
+        return self.client.post('/dashboard/open-shift/', {'branch': self.branch.id, 'shift': shift,
+                                                            'date': (date or self.day).isoformat()})
+
+    def send(self, opening, **extra):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        data = {'opening_id': opening.id, 'shift': '1', 'denom_10': '3',
+                'notes_files': SimpleUploadedFile('till.jpg', b'img', content_type='image/jpeg')}
+        data.update(extra)
+        return self.client.post('/', data)
+
+    def test_audit_opens_and_the_waiter_sends_it(self):
+        self.login('audit')
+        self.open_shift()
+        opening = ShiftOpening.active().get()
+        self.assertTrue(ActivityLog.objects.filter(action='shift_opened').exists())
+        self.assertContains(self.calendar(), 'Opened for waiter')
+
+        self.login('waiter')
+        self.assertContains(self.client.get('/'), f'?opening={opening.id}')
+        self.assertContains(self.client.get(f'/?opening={opening.id}'), 'name="opening_id"')
+        response = self.send(opening)                 # the posted shift '1' is ignored: the opening decides
+        entry = ShiftEntry.objects.get(branch=self.branch, date=self.day, shift='2', is_archived=False)
+        self.assertEqual(response.url, f'/?submitted={entry.reference_id}&opening_sent={opening.id}')
+        self.assertEqual(entry.cash_total, 30)
+        opening.refresh_from_db()
+        self.assertEqual(opening.entry, entry)
+
+        # the success page names the day and shows what is still open
+        other = ShiftOpening.objects.create(branch=self.branch, date=self.day - datetime.timedelta(days=1), shift='1',
+                                            expires_at=self._in(hours=5))
+        page = self.client.get(response.url)
+        self.assertContains(page, f'Shift 2 · {self.day:%A}')
+        self.assertContains(page, f'/?opening={other.id}')
+        self.assertContains(self.client.get(f'/?opening={other.id}'), 'id="pastModal"')
+
+        self.send(opening)                            # one use only
+        self.assertEqual(ShiftEntry.objects.filter(branch=self.branch, date=self.day, shift='2', is_archived=False).count(), 1)
+
+    def test_sent_outside_opening_hours(self):
+        self.branch.day_cutoff = datetime.time(0, 0)
+        self.branch.day_end = datetime.time(0, 1)    # closed nearly all day
+        self.branch.save()
+        opening = ShiftOpening.objects.create(branch=self.branch, date=self.day, shift='2',
+                                              expires_at=self._in(hours=1))
+        self.login('waiter')
+        self.send(opening)
+        self.assertTrue(ShiftEntry.objects.filter(branch=self.branch, date=self.day, shift='2', is_archived=False).exists())
+
+    def test_expired_or_cancelled_cannot_be_used(self):
+        old = ShiftOpening.objects.create(branch=self.branch, date=self.day, shift='2', expires_at=self._in(hours=-1))
+        self.login('waiter')
+        self.send(old)
+        self.assertFalse(ShiftEntry.objects.filter(branch=self.branch, date=self.day, shift='2', is_archived=False).exists())
+
+        self.login('audit')
+        self.open_shift()
+        opening = ShiftOpening.active().get()
+        self.client.post('/dashboard/open-shift/', {'action': 'cancel', 'opening_id': opening.id})
+        self.assertFalse(ShiftOpening.active().exists())
+
+    def test_what_cannot_be_opened(self):
+        self.login('audit')
+        self.open_shift(shift='1')                    # already submitted
+        self.open_shift(date=self.today)              # today is still open to the waiter
+        self.open_shift(shift='3')                    # the branch has 2 shifts
+        DayClose.objects.create(branch=self.branch, date=self.day, expected_foodics=70)
+        self.open_shift()                             # the day is closed
+        self.assertFalse(ShiftOpening.objects.exists())
+
+    def test_only_audit_and_admin_open(self):
+        for role in ('manager', 'collector', 'waiter', 'sales_manager'):
+            self.login(role)
+            self.assertEqual(self.open_shift().status_code, 403, role)
+        self.login('admin')
+        self.open_shift()
+        self.assertTrue(ShiftOpening.active().exists())
+
+    @staticmethod
+    def _in(hours):
+        from django.utils import timezone
+        return timezone.now() + datetime.timedelta(hours=hours)

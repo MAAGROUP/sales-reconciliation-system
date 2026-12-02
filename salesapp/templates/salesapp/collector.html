@@ -166,7 +166,7 @@
             </a>
           </td>
           <td>
-            {% if not is_viewer %}<form method="post" action="{% url 'archive_entry' e.id %}" style="display:inline;" onsubmit="return confirm('Archive {{ e.reference_id }}?');">
+            {% if not is_viewer and e.can_archive %}<form method="post" action="{% url 'archive_entry' e.id %}" style="display:inline;" onsubmit="return confirm('Archive {{ e.reference_id }}?');">
               {% csrf_token %}
               <button type="submit" class="icon-btn delete" title="Archive">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
@@ -453,7 +453,7 @@ function toggleBranchGroup(id){
 
 </div>
 
-{% if not is_viewer %}<form method="post" action="{% url 'archive_entry' selected_entry.id %}" onsubmit="return confirm('Archive {{ selected_entry.reference_id }}?');" style="margin-top:10px;">
+{% if not is_viewer and not selected_entry.archive_block_reason %}<form method="post" action="{% url 'archive_entry' selected_entry.id %}" onsubmit="return confirm('Archive {{ selected_entry.reference_id }}?');" style="margin-top:10px;">
   {% csrf_token %}
   <button type="submit" class="btn secondary">{% if selected_entry.is_archived %}Unarchive{% else %}Archive{% endif %} This Entry</button>
 </form>{% endif %}

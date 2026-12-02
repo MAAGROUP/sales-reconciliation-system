@@ -37,16 +37,17 @@
       {% if not d.chips and not d.waiting_today %}
         <div class="cal-quiet">{% if d.kind == 'future' %}Not due{% elif d.kind == 'before' %}—{% endif %}</div>
       {% endif %}
-      {% if d.flagged or d.request %}
+      {% if d.flagged or d.request or d.opened %}
       <div class="cal-flags">
         {% if d.flagged %}<span class="cal-flag variance">Variance</span>{% endif %}
         {% if d.request %}<span class="cal-flag request">Request</span>{% endif %}
+        {% if d.opened %}<span class="cal-flag opened">Opened</span>{% endif %}
       </div>
       {% endif %}
     </a>
     {% endfor %}
   </div>
-  <div class="cal-sub" style="margin-top:12px;">Hover a number to see its stage. A shift stays in Sales Review until the day is closed (Foodics entered). <b>Variance</b> = the day's difference is over {{ variance_threshold }} RO · <b>Request</b> = a waiter request is waiting. Click a day to see its shifts.</div>
+  <div class="cal-sub" style="margin-top:12px;">Hover a number to see its stage. A shift stays in Sales Review until the day is closed (Foodics entered). <b>Variance</b> = the day's difference is over {{ variance_threshold }} RO · <b>Request</b> = a waiter request is waiting · <b>Opened</b> = Audit opened a missed shift for the waiter. Click a day to see its shifts.</div>
 
   {% if panel %}
   <div class="day-panel">
@@ -66,17 +67,30 @@
         <tr>
           <td style="white-space:nowrap;">Shift {{ r.shift }}</td>
           {% if r.entry %}
-            <td style="white-space:nowrap;"><a href="/dashboard/?entry_id={{ r.entry.id }}" style="color:#1F3B4D; font-weight:700;">{{ r.entry.reference_id }}</a>{% if r.entry.submitted_late %} <span class="badge flag" style="font-size:10px;">Late</span>{% endif %}</td>
+            <td style="white-space:nowrap;"><a href="/dashboard/?{{ panel.entry_q }}entry_id={{ r.entry.id }}" style="color:#1F3B4D; font-weight:700;">{{ r.entry.reference_id }}</a>{% if r.entry.submitted_late %} <span class="badge flag" style="font-size:10px;">Late</span>{% endif %}{% if r.entry.opening %} <span class="badge" style="font-size:10px; background:#E6F1FB; color:#185FA5;">Opened by Audit</span>{% endif %}</td>
             <td><span class="stage-pill st-{{ r.stage }}">{{ r.stage_label }}</span></td>
             <td>{{ r.entry.cash_total|floatformat:3 }}</td>
             <td>{% if r.collector_cash is not None %}{{ r.collector_cash|floatformat:3 }}{% else %}—{% endif %}</td>
             <td>{{ r.entry.visa_total|floatformat:3 }}</td>
             <td>{{ r.entry.sales_actual|floatformat:3 }}</td>
-            <td>{% if panel.show_audit %}<form method="post" action="{% url 'archive_entry' r.entry.id %}" style="display:inline;" onsubmit="return confirm('Archive {{ r.entry.reference_id }}?');">{% csrf_token %}<input type="hidden" name="next" value="{{ panel.next }}"><button type="submit" class="btn secondary small" style="white-space:nowrap;">Archive</button></form>{% endif %}</td>
+            <td>{% if panel.show_audit and r.can_archive %}<form method="post" action="{% url 'archive_entry' r.entry.id %}" style="display:inline;" onsubmit="return confirm('Archive {{ r.entry.reference_id }}?');">{% csrf_token %}<input type="hidden" name="next" value="{{ panel.next }}"><button type="submit" class="btn secondary small" style="white-space:nowrap;">Archive</button></form>{% endif %}</td>
+          {% elif r.opening %}
+            <td>—</td>
+            <td><span class="stage-pill st-opened">Opened for waiter</span></td>
+            <td colspan="4" style="font-size:12px; color:#6F6A5C;">Until {{ r.opening.expires_at|date:"M j, g:i A" }}{% if r.opening.opened_by %} · by {{ r.opening.opened_by.username }}{% endif %}</td>
+            <td>{% if r.can_open %}<form method="post" action="{% url 'shift_opening' %}" style="display:inline;" onsubmit="return confirm('Close shift {{ r.shift }} again for the waiter?');">{% csrf_token %}<input type="hidden" name="action" value="cancel"><input type="hidden" name="opening_id" value="{{ r.opening.id }}"><input type="hidden" name="next" value="{{ panel.next }}"><button type="submit" class="btn secondary small" style="white-space:nowrap;">Cancel</button></form>{% endif %}</td>
           {% else %}
             <td>—</td>
             <td><span class="stage-pill st-{{ r.stage }}">{{ r.stage_label }}</span></td>
-            <td colspan="5"></td>
+            <td colspan="4"></td>
+            <td>{% if r.can_open %}<form method="post" action="{% url 'shift_opening' %}" style="display:inline;">{% csrf_token %}<input type="hidden" name="branch" value="{{ panel.branch_id }}"><input type="hidden" name="date" value="{{ panel.date|date:'Y-m-d' }}"><input type="hidden" name="shift" value="{{ r.shift }}"><input type="hidden" name="next" value="{{ panel.next }}">
+              <button type="button" class="btn secondary small" style="white-space:nowrap;" onclick="calConfirm(this)">Open for waiter</button>
+              <template class="cal-confirm" data-title="Open this shift for the waiter?" data-ok="Open shift">
+                <div class="cal-modal-meta"><b>{{ branch.name }}</b> · {{ panel.date|date:"l, M j, Y" }}<br>Shift {{ r.shift }}</div>
+                <p>The waiter of this branch will be able to send this shift <b>once</b>, within the next <b>24 hours</b> — even outside opening hours.</p>
+                <p class="muted">It then goes through Sales Review, the collector and Cash Approval like any other shift.</p>
+              </template>
+            </form>{% endif %}</td>
           {% endif %}
         </tr>
       {% endfor %}
@@ -189,7 +203,7 @@
         {% for r in c.rows %}
           <tr>
             <td style="white-space:nowrap;">Shift {{ r.entry.shift }}</td>
-            <td style="white-space:nowrap;"><a href="/dashboard/?entry_id={{ r.entry.id }}#stepCashCollected" style="color:#1F3B4D; font-weight:700;">{{ r.entry.reference_id }}</a></td>
+            <td style="white-space:nowrap;"><a href="/dashboard/?{{ panel.entry_q }}entry_id={{ r.entry.id }}#stepCashCollected" style="color:#1F3B4D; font-weight:700;">{{ r.entry.reference_id }}</a></td>
             <td>{{ r.entry.cash_total|floatformat:3 }}</td>
             <td>{% if r.handover %}{{ r.handover.cash_total|floatformat:3 }}{% else %}—{% endif %}</td>
             <td>{% if c.open and r.handover %}<span {% if r.state == 'difference' %}style="color:#B94A3F; font-weight:700;"{% endif %}>{{ r.diff|floatformat:3 }}</span>{% else %}—{% endif %}</td>

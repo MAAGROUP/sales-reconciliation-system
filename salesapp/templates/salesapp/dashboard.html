@@ -77,7 +77,7 @@
       <span style="font-size:12px; margin-left:auto; color:#1F3B4D;">Sales Actual <strong>{{ group.total_actual|floatformat:3 }}</strong></span>
     </div>
     <div id="audit-group-{{ forloop.counter }}" style="display:none;">
-    <div class="cal-embed" data-src="{% url 'branch_calendar' %}?branch={{ group.branch.id }}"><div class="cal-loading">Loading calendar…</div></div>
+    <div class="cal-embed" data-src="{% url 'branch_calendar' %}?branch={{ group.branch.id }}{% if calendar_keep %}&{{ calendar_keep }}{% endif %}"><div class="cal-loading">Loading calendar…</div></div>
     </div>
   </div>
   {% empty %}
@@ -304,7 +304,7 @@ document.addEventListener('DOMContentLoaded', function(){
   <span>·</span><span>{{ selected_entry.branch.name }}</span>
   <span>·</span><span>{{ selected_entry.date|date:"d M Y" }}</span>
   <span>·</span><span>Shift {{ selected_entry.shift }}</span>
-  <span>·</span><span>{{ selected_entry.reference_id }}</span>
+  <span>·</span><span>{{ selected_entry.reference_id }}</span>{% if selected_entry.opening %}<span class="badge" style="font-size:10px; background:#E6F1FB; color:#185FA5;" title="Sent late with Audit's permission">Opened by Audit</span>{% endif %}
 </div>
 
 {% if is_viewer %}
@@ -926,10 +926,10 @@ calcAll();
 
 </div>
 
-<form method="post" action="{% url 'archive_entry' selected_entry.id %}" onsubmit="return confirm('Archive {{ selected_entry.reference_id }}?');" style="margin-top:10px;">
+{% if not selected_entry.archive_block_reason %}<form method="post" action="{% url 'archive_entry' selected_entry.id %}" onsubmit="return confirm('Archive {{ selected_entry.reference_id }}?');" style="margin-top:10px;">
   {% csrf_token %}
   <button type="submit" class="btn secondary">{% if selected_entry.is_archived %}Unarchive{% else %}Archive{% endif %} This Entry</button>
-</form>
+</form>{% endif %}
 
 </div>
 </div>

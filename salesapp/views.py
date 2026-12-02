@@ -13,7 +13,7 @@ from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
-from django.http import Http404, HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse, QueryDict
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.core.cache import cache
@@ -27,7 +27,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 from .constants import DENOMS, AED_DENOMS, DELIVERY_SOURCES, SHIFT_CHOICES
 from .decorators import role_required
-from .models import Branch, ShiftEntry, CollectorHandover, UserProfile, VisaMachineFile, NotesFile, ActivityLog, DayClose, BankDeposit, BankDepositFile, BankDepositEvent, WaiterResetLink, _fmt12
+from .models import Branch, ShiftEntry, CollectorHandover, UserProfile, VisaMachineFile, NotesFile, ActivityLog, DayClose, ShiftOpening, BankDeposit, BankDepositFile, BankDepositEvent, WaiterResetLink, _fmt12
 
 
 def login_view(request):
@@ -676,7 +676,17 @@ def entry_view(request):
             branch, _ = Branch.objects.get_or_create(name=branch_name)
 
         submitted_late = False
-        if profile.role == 'waiter':
+        opening = None
+        if profile.role == 'waiter' and request.POST.get('opening_id'):
+            # A missed shift of an earlier day that Audit opened for this branch: its date and shift
+            # come from the opening, and it can be sent at any hour.
+            raw = request.POST.get('opening_id', '')
+            opening = ShiftOpening.active().filter(id=int(raw) if raw.isdigit() else 0, branch=branch).first()
+            if opening is None:
+                messages.error(request, 'This opened shift is no longer available (it was already sent, cancelled, or its 24 hours are over). Ask Audit to open it again.')
+                return redirect('entry')
+            date = opening.date
+        elif profile.role == 'waiter':
             now = timezone.now()
             date = branch.business_date(now)  # server-side truth (the branch's business day) — never trust a client-submitted date for waiters
             if not branch.in_business_hours(now):
@@ -686,20 +696,20 @@ def entry_view(request):
         else:
             date = request.POST.get('date')
 
-        shift = request.POST.get('shift')
+        shift = opening.shift if opening else request.POST.get('shift')
         accountant = profile.head_cashier_name if profile.role == 'waiter' else request.POST.get('accountant', '').strip()
 
         if not date:
             messages.error(request, 'Please fill in branch and date.')
-            return redirect('entry')
+            return redirect(f'/?opening={opening.id}' if opening else 'entry')
 
         if shift not in dict(SHIFT_CHOICES):
             messages.error(request, 'Please choose the shift (1, 2 or 3).')
-            return redirect('entry')
+            return redirect(f'/?opening={opening.id}' if opening else 'entry')
         _n_shifts = max(int(branch.shifts_per_day or 1), 1)
         if int(shift) > _n_shifts:
             messages.error(request, f'This branch works {_n_shifts} shift(s) per day (Settings), so shift {shift} cannot be submitted.')
-            return redirect('entry')
+            return redirect(f'/?opening={opening.id}' if opening else 'entry')
         # A day that is already closed, or a shift that was already submitted: the waiter's
         # submission is not rejected — it is sent to Audit as a request (kept archived, so it
         # counts nowhere) and Audit approves or rejects it.
@@ -710,10 +720,10 @@ def entry_view(request):
             # The same shift twice (an old page left open, a double click, a second device) is
             # refused outright; only a closed day goes to Audit as a request.
             messages.error(request, f'Shift {shift} for {date} was already submitted, so it was not sent again. Refresh the page.')
-            return redirect('entry')
+            return redirect(f'/?opening={opening.id}' if opening else 'entry')
         if request_reason and ShiftEntry.objects.filter(branch=branch, date=date, shift=shift, request_status='pending').exists():
             messages.error(request, f'A request for shift {shift} on {date} is already waiting for Audit. Please wait for their decision.')
-            return redirect('entry')
+            return redirect(f'/?opening={opening.id}' if opening else 'entry')
 
         cash_counts = {d: _int(request.POST.get(f'denom_{d}', 0)) for d in DENOMS}
         cash_counts_aed = {d: _int(request.POST.get(f'denom_aed_{d}', 0)) for d in AED_DENOMS}
@@ -737,18 +747,18 @@ def entry_view(request):
         _cancel_filled = _dec(request.POST.get('cash_cancel_amount')) > 0 or bool(request.POST.get('cash_cancel_order', '').strip())
         if _cancel_filled and not request.FILES.get('cash_cancel_attachment'):
             messages.error(request, 'Please attach the receipt photo for the cash cancellation.')
-            return redirect('entry')
+            return redirect(f'/?opening={opening.id}' if opening else 'entry')
         if _disc_total > 0 and not request.FILES.get('discount_attachment'):
             messages.error(request, 'Please attach the receipt photo for the discount.')
-            return redirect('entry')
+            return redirect(f'/?opening={opening.id}' if opening else 'entry')
         for _vr in visa_rows:
             if _vr['amount'] > 0 and not _vr['file']:
                 messages.error(request, f'Please attach the receipt photo for visa machine {_vr["serial"] or "(no serial)"}: an amount was entered.')
-                return redirect('entry')
+                return redirect(f'/?opening={opening.id}' if opening else 'entry')
 
         if not _notes_files_ok(request):
             messages.error(request, 'Please upload Close Till Foodics (photo, several photos, or a PDF).')
-            return redirect('entry')
+            return redirect(f'/?opening={opening.id}' if opening else 'entry')
 
         entry = ShiftEntry(
             branch=branch,
@@ -786,13 +796,23 @@ def entry_view(request):
         entry.save()
         _save_visa_files(entry, visa_rows)
         _save_notes_files(entry, request)
+        if opening:
+            ShiftOpening.objects.filter(id=opening.id, entry__isnull=True).update(entry=entry)
 
         if request_reason:
             messages.warning(request, f'Shift {shift} for {date} is not open for submission ({request_reason.lower()}), so your submission ({entry.reference_id}) was sent to Audit for review. You will see its status in History.')
-            return redirect('entry')
-        return redirect(f"/?submitted={entry.reference_id}")
+            return redirect(f'/?opening={opening.id}' if opening else 'entry')
+        return redirect(f"/?submitted={entry.reference_id}" + (f"&opening_sent={opening.id}" if opening else ''))
 
+    openings, opening = [], None
+    if locked_branch and profile.role == 'waiter':
+        openings = list(ShiftOpening.active().filter(branch=locked_branch))
+        raw = request.GET.get('opening', '')
+        opening = next((o for o in openings if str(o.id) == raw), None)
     context = {
+        'openings': openings,
+        'opening': opening,
+        'opening_sent': request.GET.get('opening_sent', ''),
         'denoms': DENOMS,
         'aed_denoms': AED_DENOMS,
         'denom_pairs': list(zip(DENOMS, AED_DENOMS)),
@@ -806,8 +826,10 @@ def entry_view(request):
         'punch_id': (profile.punch_id or '') if profile.role == 'waiter' else '',
         'branch_hours': ({'open': profile.branch.open_label, 'close': profile.branch.close_label, 'next_day': profile.branch.closes_next_day}
                          if (profile.role == 'waiter' and profile.branch and profile.branch.has_custom_hours) else None),
-        'outside_hours': bool(profile.role == 'waiter' and profile.branch and not profile.branch.in_business_hours()),
+        'outside_hours': bool(profile.role == 'waiter' and profile.branch and not opening and not profile.branch.in_business_hours()),
         'submitted_ref': request.GET.get('submitted'),
+        'submitted_entry': (ShiftEntry.objects.filter(branch=locked_branch, reference_id=request.GET.get('submitted')).first()
+                            if (locked_branch and request.GET.get('submitted')) else None),
         'submitted_branch': locked_branch.name if locked_branch else None,
     }
     return render(request, 'salesapp/entry.html', context)
@@ -930,7 +952,6 @@ def _collector_day_approve(request):
     if not _can_collect(request.user.profile):
         raise PermissionDenied('Only the collector can approve shifts here.')
     back = redirect('/collector/?' + urlencode(_filter_pairs(request.POST)))
-    from django.http import QueryDict
     target = QueryDict(mutable=True)
     target.setlist('branch_filter', [request.POST.get('ho_branch', '')])
     target['date_from'] = target['date_to'] = request.POST.get('ho_date', '')
@@ -1084,6 +1105,8 @@ def collector_view(request):
     # Group the (filtered) entries by branch, with a running total per branch,
     # so the collector can see each branch's cash/visa/delivery totals at a glance.
     branch_groups_map = {}
+    closed_days = set(DayClose.objects.filter(branch_id__in=all_entries_qs.values('branch_id'),
+                                              date__in=all_entries_qs.values('date')).values_list('branch_id', 'date'))
     for e in all_entries_qs:
         group = branch_groups_map.setdefault(e.branch_id, {
             'branch': e.branch,
@@ -1091,6 +1114,7 @@ def collector_view(request):
             'total_cash': Decimal('0'),
         })
         group['entries'].append(e)
+        e.can_archive = not e.archive_block_reason(day_closed=(e.branch_id, e.date) in closed_days)
         handover = getattr(e, 'collector', None)
         if handover is None:
             e.simple_status = 'not_collected'
@@ -1201,7 +1225,7 @@ def _decide_request(request, entry):
     the same number, which is archived). Reject: it stays archived."""
     if entry.request_status != 'pending':
         messages.error(request, 'This request was already decided.')
-        return redirect(f'/dashboard/?entry_id={entry.id}#requestCard')
+        return redirect(_reopen_url(request, '/dashboard/', entry.id) + '#requestCard')
     decision = request.POST.get('decision')
     if decision == 'approve':
         replaced = list(ShiftEntry.objects.filter(branch=entry.branch, date=entry.date, shift=entry.shift, is_archived=False).exclude(pk=entry.pk))
@@ -1216,12 +1240,12 @@ def _decide_request(request, entry):
         log_activity(request, 'entry_unarchived', description=entry.reference_id,
                      details=f'Waiter request approved ({entry.request_reason}){note}')
         messages.success(request, f'Request {entry.reference_id} approved{note}. Review the shift again and re-close the day.')
-        return redirect(f'/dashboard/?entry_id={entry.id}#stepSalesReviewed')
+        return redirect(_reopen_url(request, '/dashboard/', entry.id) + '#stepSalesReviewed')
     elif decision == 'reject':
         reject_note = (request.POST.get('reject_note') or '').strip()
         if not reject_note:
             messages.error(request, 'Please write the reason for rejecting this request.')
-            return redirect(f'/dashboard/?entry_id={entry.id}#requestCard')
+            return redirect(_reopen_url(request, '/dashboard/', entry.id) + '#requestCard')
         entry.request_status = 'rejected'
         entry.request_decision_note = reject_note
         entry.save(update_fields=['request_status', 'request_decision_note'])
@@ -1230,7 +1254,7 @@ def _decide_request(request, entry):
         messages.success(request, f'Request {entry.reference_id} rejected.')
     else:
         messages.error(request, 'Please choose approve or reject.')
-    return redirect(f'/dashboard/?entry_id={entry.id}#requestCard')
+    return redirect(_reopen_url(request, '/dashboard/', entry.id) + '#requestCard')
 
 
 @role_required('audit', 'manager', 'admin')
@@ -1256,7 +1280,7 @@ def dashboard_view(request):
             return _approve_all(request, entry)
         if entry.request_status == 'pending':
             messages.error(request, 'This is a waiter request. Approve or reject it first.')
-            return redirect(f'/dashboard/?entry_id={entry.id}#requestCard')
+            return redirect(_reopen_url(request, '/dashboard/', entry.id) + '#requestCard')
         before_snap = _shift_snapshot(entry)
         if not entry.original_snapshot:
             entry.original_snapshot = before_snap   # legacy shift: baseline = how it stood before this edit
@@ -1422,6 +1446,7 @@ def dashboard_view(request):
         'date_from': date_from,
         'date_to': date_to,
         'search_ref': search_ref,
+        'calendar_keep': urlencode({'keep': _dashboard_filters(request.GET)}) if _dashboard_filters(request.GET) else '',
         'denoms': DENOMS,
         'aed_denoms': AED_DENOMS,
         'delivery_sources': DELIVERY_SOURCES,
@@ -2556,13 +2581,21 @@ def archive_entry_view(request, entry_id):
     if entry.request_status in ('pending', 'rejected'):
         messages.error(request, 'This is a waiter request. Decide it from the Audit dashboard.')
         return redirect('dashboard')
+    back = _safe_next(request) or request.META.get('HTTP_REFERER') or 'collector'
+    blocked = entry.archive_block_reason()
+    if blocked:
+        messages.error(request, f'{entry.reference_id} cannot be archived: {blocked}.')
+        return redirect(back)
+    if entry.is_archived and ShiftEntry.objects.filter(branch=entry.branch, date=entry.date, shift=entry.shift,
+                                                       is_archived=False).exists():
+        messages.error(request, f'{entry.reference_id} cannot be unarchived: shift {entry.shift} of that day already has a report.')
+        return redirect(back)
     entry.is_archived = not entry.is_archived
     entry.save(update_fields=['is_archived'])
     state = 'archived' if entry.is_archived else 'unarchived'
     log_activity(request, f'entry_{state}', description=entry.reference_id)
     messages.success(request, f'{entry.reference_id} {state}.')
-    referer = request.META.get('HTTP_REFERER')
-    return redirect(_safe_next(request) or referer or 'collector')
+    return redirect(back)
 
 
 @role_required('collector', 'audit', 'admin')
@@ -3146,20 +3179,89 @@ def _calendar_stage(entry, day_closed):
     return _entry_stage(entry) if day_closed else 'awaiting_sales'
 
 
-def _calendar_link(branch, month, day=None):
+DASHBOARD_FILTERS = ('shift_filter', 'branch_filter', 'stage', 'date_from', 'date_to', 'search_ref')
+
+
+def _dashboard_filters(query):
+    """Only the Audit page's list filters from a query string (or QueryDict), re-encoded —
+    carried through the calendar so an approve lands back on the same filtered list."""
+    q = query if isinstance(query, QueryDict) else QueryDict(query or '')
+    keep = QueryDict(mutable=True)
+    for key in DASHBOARD_FILTERS:
+        values = [v for v in q.getlist(key) if v]
+        if values:
+            keep.setlist(key, values)
+    return keep.urlencode()
+
+
+def _calendar_link(branch, month, day=None, keep=''):
     q = {'branch': branch.id, 'month': month.strftime('%Y-%m')}
     if day:
         q['day'] = day.isoformat()
+    if keep:
+        q['keep'] = keep
     return reverse('branch_calendar') + '?' + urlencode(q)
 
 
-def _calendar_return(branch, month, day, focus=''):
-    """The Audit page reopened on this branch + day. focus='foodics' lands on the Close Day
-    box with the cursor in the Foodics field (after Approve Shifts / Close Day)."""
+def _calendar_return(branch, month, day, focus='', keep=''):
+    """The Audit page reopened on this branch + day, with the list filters it had (`keep`).
+    focus='foodics' lands on the Close Day box with the cursor in the Foodics field."""
     q = {'cal_branch': branch.id, 'cal_month': month.strftime('%Y-%m'), 'cal_day': day.isoformat()}
     if focus:
         q['cal_focus'] = focus
-    return '/dashboard/?' + urlencode(q) + f'#calBranch{branch.id}'
+    return '/dashboard/?' + (keep + '&' if keep else '') + urlencode(q) + f'#calBranch{branch.id}'
+
+
+def _opening_block_reason(branch, date, shift):
+    """Why this shift of this day cannot be opened for the waiter ('' when it can)."""
+    n_shifts = max(int(branch.shifts_per_day or 1), 1)
+    if not (shift.isdigit() and 1 <= int(shift) <= n_shifts):
+        return f'this branch works {n_shifts} shift(s) per day'
+    if date >= branch.business_date():
+        return 'only an earlier day can be opened (today is still open to the waiter)'
+    if DayClose.objects.filter(branch=branch, date=date).exists():
+        return 'the day is already closed'
+    if ShiftEntry.objects.filter(branch=branch, date=date, shift=shift, is_archived=False).exists():
+        return 'this shift was already submitted'
+    if ShiftOpening.active().filter(branch=branch, date=date, shift=shift).exists():
+        return 'it is already open for the waiter'
+    return ''
+
+
+@role_required('audit', 'admin')
+def shift_opening_view(request):
+    """Audit opens a missed shift of an earlier day for the branch's waiter (or cancels it)."""
+    if request.method != 'POST':
+        raise Http404()
+    back = _safe_next(request) or '/dashboard/'
+    if request.POST.get('action') == 'cancel':
+        raw = request.POST.get('opening_id', '')
+        opening = ShiftOpening.active().filter(id=int(raw) if raw.isdigit() else 0).first()
+        if opening:
+            opening.cancelled = True
+            opening.save(update_fields=['cancelled'])
+            log_activity(request, 'shift_opening_cancelled', f'{opening.branch.name} {opening.date} shift {opening.shift}')
+            messages.success(request, f'Shift {opening.shift} of {opening.date:%d %b %Y} is closed again for {opening.branch.name}.')
+        return redirect(back)
+
+    raw = request.POST.get('branch', '')
+    branch = get_object_or_404(Branch, id=int(raw) if raw.isdigit() else 0)
+    try:
+        date = datetime.date.fromisoformat(request.POST.get('date', ''))
+    except ValueError:
+        raise Http404()
+    shift = request.POST.get('shift', '')
+    blocked = _opening_block_reason(branch, date, shift)
+    if blocked:
+        messages.error(request, f'Shift {shift} of {date:%d %b %Y} cannot be opened: {blocked}.')
+        return redirect(back)
+    expires = timezone.now() + datetime.timedelta(hours=ShiftOpening.OPEN_HOURS)
+    ShiftOpening.objects.create(branch=branch, date=date, shift=shift, opened_by=request.user, expires_at=expires)
+    until = timezone.localtime(expires).strftime('%d %b %Y %I:%M %p')
+    log_activity(request, 'shift_opened', f'{branch.name} {date} shift {shift}',
+                 details=f'The waiter can send this shift until {until}.')
+    messages.success(request, f'Shift {shift} of {date:%d %b %Y} is open for {branch.name} until {until}.')
+    return redirect(back)
 
 
 @role_required('audit', 'manager', 'admin')
@@ -3172,6 +3274,7 @@ def branch_calendar_view(request):
     if branch is None:
         raise Http404('No branch given.')
     today = branch.business_date()
+    keep = _dashboard_filters(request.GET.get('keep', ''))
 
     # ----- which month (a selected day wins, so its link always opens the right month) -----
     selected_day = None
@@ -3198,6 +3301,7 @@ def branch_calendar_view(request):
               .select_related('collector').order_by('shift', 'id')):
         by_date.setdefault(e.date, []).append(e)
     closes = {c.date: c for c in DayClose.objects.filter(branch=branch, date__gte=first, date__lte=last)}
+    opened = {(o.date, o.shift): o for o in ShiftOpening.active().filter(branch=branch, date__gte=first, date__lte=last)}
     pending = set(ShiftEntry.objects.filter(branch=branch, date__gte=first, date__lte=last,
                                             request_status='pending').values_list('date', flat=True))
 
@@ -3236,9 +3340,10 @@ def branch_calendar_view(request):
             'waiting_today': not_sent if kind == 'today' else 0,
             'flagged': variance is not None and abs(variance) > threshold,
             'request': d in pending,
+            'opened': any(k[0] == d for k in opened),
             'selected': d == selected_day,
             'is_today': d == today,
-            'url': _calendar_link(branch, first, d),
+            'url': _calendar_link(branch, first, d, keep),
         })
         d += datetime.timedelta(days=1)
     lead = (first.weekday() + 1) % 7   # the grid starts on Sunday
@@ -3250,20 +3355,24 @@ def branch_calendar_view(request):
         close = status['day']
         day_entries = [r['entry'] for r in status['rows'] if r['entry']]
         counted = start is not None and start <= selected_day < today
+        can_audit = profile.role == 'audit' or profile.is_full_access   # managers only look
+        can_open = can_audit and close is None and selected_day < today
         rows = []
         for r in status['rows']:
             e = r['entry']
             if e is None:
                 rows.append({'shift': r['shift'], 'entry': None,
                              'stage': 'missing' if counted else 'not_sent',
-                             'stage_label': 'Missing' if counted else 'Not submitted yet'})
+                             'stage_label': 'Missing' if counted else 'Not submitted yet',
+                             'opening': opened.get((selected_day, str(r['shift']))),
+                             'can_open': can_open})
                 continue
             stage = _calendar_stage(e, close is not None)
             h = e.collector_record
             rows.append({'shift': r['shift'], 'entry': e, 'stage': stage, 'stage_label': dict(CAL_STAGES)[stage],
+                         'can_archive': not e.archive_block_reason(day_closed=bool(close)),
                          'collector_cash': h.cash_total if h else None})
         anchor = day_entries[0] if day_entries else None
-        can_audit = profile.role == 'audit' or profile.is_full_access   # managers only look
         variance = (status['total_actual'] - Decimal(str(close.expected_foodics or 0))) if close else None
         cash = _cash_day(anchor) if anchor else None
         if cash:
@@ -3283,20 +3392,22 @@ def branch_calendar_view(request):
             'close': close,
             'variance': variance,
             'flagged': variance is not None and abs(variance) > threshold,
-            'next': _calendar_return(branch, first, selected_day),
-            'next_foodics': _calendar_return(branch, first, selected_day, focus='foodics'),
+            'next': _calendar_return(branch, first, selected_day, keep=keep),
+            'next_foodics': _calendar_return(branch, first, selected_day, focus='foodics', keep=keep),
             'show_collect': bool(anchor) and profile.is_full_access,   # Admin / IT also hold the collector's button
             'collect_count': sum(1 for e in day_entries if not e.collector_approved or e.collector_record is None),
             'show_audit': bool(anchor) and can_audit,
+            'branch_id': branch.id,
             'cash': cash,
-            'close_url': _calendar_link(branch, first),
+            'close_url': _calendar_link(branch, first, keep=keep),
+            'entry_q': keep + '&' if keep else '',   # shift links keep the filters too
         }
 
     return render(request, 'salesapp/_calendar_body.html', {
         'branch': branch,
         'month': first,
-        'prev_url': _calendar_link(branch, prev_first),
-        'next_url': _calendar_link(branch, next_first),
+        'prev_url': _calendar_link(branch, prev_first, keep=keep),
+        'next_url': _calendar_link(branch, next_first, keep=keep),
         'lead_blanks': range(lead),
         'days': days,
         'start': start,

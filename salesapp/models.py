@@ -305,6 +305,20 @@ class ShiftEntry(models.Model):
         """Cash minus the cancelled order — shown for information only, never used in a total."""
         return self.cash_total - Decimal(str(self.cash_cancel_amount or 0))
 
+    def archive_block_reason(self, day_closed=None):
+        """Why this shift can no longer be archived ('' when it can). Once the collector has counted
+        its cash or its day is closed, its money is part of the day close and the bank deposits —
+        archiving it then would leave those totals wrong. `day_closed` skips the lookup when known."""
+        if self.is_archived:
+            return ''
+        if self.collector_approved or self.collector_record is not None:
+            return 'the collector has already counted its cash'
+        if day_closed is None:
+            day_closed = DayClose.objects.filter(branch_id=self.branch_id, date=self.date).exists()
+        if day_closed:
+            return 'its day is already closed'
+        return ''
+
     @property
     def collector_record(self):
         if not self.pk:
@@ -516,6 +530,33 @@ class BankDepositFile(models.Model):
         return f'Receipt for {self.deposit}'
 
 
+class ShiftOpening(models.Model):
+    """Audit lets a branch send one missed shift of an earlier day (the waiter's form is normally
+    locked to today). One use only, valid for OPEN_HOURS; only for a missing shift of a day that
+    is not closed yet. `entry` is the report the waiter sent with it."""
+    OPEN_HOURS = 24
+
+    branch = models.ForeignKey(Branch, on_delete=models.CASCADE, related_name='shift_openings')
+    date = models.DateField()
+    shift = models.CharField(max_length=2, choices=SHIFT_CHOICES)
+    opened_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    opened_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    cancelled = models.BooleanField(default=False)
+    entry = models.OneToOneField('ShiftEntry', on_delete=models.SET_NULL, null=True, blank=True, related_name='opening')
+
+    class Meta:
+        ordering = ['date', 'shift']
+
+    @classmethod
+    def active(cls):
+        from django.utils import timezone
+        return cls.objects.filter(cancelled=False, entry__isnull=True, expires_at__gt=timezone.now())
+
+    def __str__(self):
+        return f'{self.branch} {self.date} shift {self.shift}'
+
+
 class DayClose(models.Model):
     """Foodics is reported once per business day, not per shift. When every shift of the
     day has been submitted and approved, Audit enters the day's Foodics figure here and
@@ -587,6 +628,8 @@ class ActivityLog(models.Model):
         ('bank_deposit_approved', 'Bank Deposit Approved'),
         ('bank_deposit_reopened', 'Bank Deposit Reopened'),
         ('review_reset', 'Sales Review Reset'),
+        ('shift_opened', 'Shift Opened for Waiter'),
+        ('shift_opening_cancelled', 'Shift Opening Cancelled'),
     ]
 
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='activity_logs')

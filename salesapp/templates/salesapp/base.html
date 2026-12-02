@@ -302,6 +302,13 @@ document.addEventListener('wheel', function(e){
     } catch(e) { return file; }   // e.g. a format this browser cannot read: upload it as it is
   }
 
+  const LIMIT = MAX_MB * 1024 * 1024;
+  const pending = new Set();   // compressions still running
+  function tooBigAlert(files){
+    alert('This file is too large: ' + files.map(f => f.name + ' (' + (f.size / 1048576).toFixed(1) + ' MB)').join(', ') +
+          '\n\nThe maximum is ' + MAX_MB + ' MB per file. Please choose a smaller file, or take the photo at a lower quality.');
+  }
+
   document.addEventListener('change', function(e){
     const input = e.target;
     if(!input || input.type !== 'file' || !input.files || !input.files.length) return;
@@ -310,25 +317,43 @@ document.addEventListener('wheel', function(e){
     const label = input.parentNode && input.parentNode.querySelector('button');
     const oldText = label ? label.textContent : '';
     if(label) label.textContent = 'Compressing…';
-    (async function(){
+    const job = (async function(){
       const files = [];
       for(const f of Array.from(input.files)) files.push(await compress(f));
-      const big = files.filter(f => f.size > MAX_MB * 1024 * 1024);
-      if(big.length){
-        input.value = '';
-        alert('This file is too large: ' + big.map(f => f.name + ' (' + (f.size / 1048576).toFixed(1) + ' MB)').join(', ') +
-              '\n\nThe maximum is ' + MAX_MB + ' MB per file. Please choose a smaller file, or take the photo at a lower quality.');
-      } else {
+      if(!files.some(f => f.size > LIMIT)){
         try {
           const dt = new DataTransfer();
           files.forEach(f => dt.items.add(f));
           input.files = dt.files;
-        } catch(err) { /* keep the original choice */ }
+        } catch(err) { /* an older browser: the original choice stays */ }
       }
+      // check what will really be sent (on an older browser the compressed copy may not have replaced it)
+      const big = Array.from(input.files).filter(f => f.size > LIMIT);
+      if(big.length){ input.value = ''; tooBigAlert(big); }
       if(label) label.textContent = oldText;
       input.dataset.processed = '1';
       input.dispatchEvent(new Event('change', { bubbles: true }));
     })();
+    pending.add(job);
+    job.finally(() => pending.delete(job));
+  }, true);
+
+  // Sending: wait for photos still being compressed, and never send a file the server would refuse
+  // (the server's refusal reloads the page, and everything typed would be lost).
+  document.addEventListener('submit', function(e){
+    const form = e.target;
+    if(!form || !form.querySelector || !form.querySelector('input[type="file"]')) return;
+    if(pending.size){
+      e.preventDefault(); e.stopImmediatePropagation();
+      const submitter = e.submitter;
+      Promise.allSettled(Array.from(pending)).then(() => {
+        if(form.requestSubmit) form.requestSubmit(submitter && submitter.form === form ? submitter : undefined); else form.submit();
+      });
+      return;
+    }
+    const big = [];
+    form.querySelectorAll('input[type="file"]').forEach(i => Array.from(i.files || []).forEach(f => { if(f.size > LIMIT) big.push(f); }));
+    if(big.length){ e.preventDefault(); e.stopImmediatePropagation(); tooBigAlert(big); }
   }, true);
 })();
 

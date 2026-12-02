@@ -27,8 +27,22 @@
   {% if submitted_branch %}<div style="font-size:28px; font-weight:700; color:#1F3B4D; margin-bottom:18px;">{{ submitted_branch }}</div>{% endif %}
   <div style="font-size:20px; color:#8A8578; margin-bottom:14px; letter-spacing:0.5px;">SUBMIT REQUEST NO.</div>
   <div style="font-size:72px; font-weight:800; color:#1F3B4D; letter-spacing:1px; line-height:1.1;">{{ submitted_ref }}</div>
+  {% if submitted_entry %}<div style="margin-top:14px; font-size:20px; font-weight:700; color:#1F3B4D;">Shift {{ submitted_entry.shift }} · {{ submitted_entry.date|date:"l, M j, Y" }}</div>{% endif %}
   <div style="margin-top:22px; font-size:16px; color:#2E7D5B; font-weight:600;">Submitted Successfully — write this number on the cash envelope</div>
+  {% if openings %}
+  <div style="margin-top:30px; width:100%; max-width:520px; text-align:left; background:#F4F8FD; border:1px solid #B5D4F4; border-radius:12px; padding:14px 16px;">
+    <div style="font-weight:700; color:#185FA5; margin-bottom:8px;">You still have {{ openings|length }} shift{{ openings|length|pluralize }} opened by Audit:</div>
+    {% for o in openings %}
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 0;{% if not forloop.first %} border-top:1px solid #DCE8F5;{% endif %}">
+      <span>Shift {{ o.shift }} · {{ o.date|date:"D, M j, Y" }}</span>
+      <a href="/?opening={{ o.id }}" class="btn small" style="text-decoration:none; white-space:nowrap;">Open form</a>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if openings or opening_sent %}<a href="{% url 'entry' %}" class="btn secondary" style="margin-top:18px; text-decoration:none;">Back to today's form</a>{% endif %}
 </div>
+<script>try { localStorage.removeItem('entryDraft:{{ user.id }}{% if opening_sent %}:op{{ opening_sent }}{% endif %}'); } catch (e) {}</script>
 {% else %}
 
 {% if locked_branch %}
@@ -37,12 +51,49 @@
 </div>
 {% endif %}
 
-{% if today %}
+{% if opening %}
+<style>
+  /* a past shift looks different from today's form at a glance */
+  .past-shift .card { border:2px solid #E8A33D; }
+  .past-banner { position:sticky; top:0; z-index:50; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; background:#FDF1E3; color:#8A5410; border:2px solid #E8A33D; border-radius:12px; padding:12px 16px; margin:0 0 14px; }
+  .past-banner .big { font-size:17px; font-weight:800; }
+</style>
+<div class="past-banner">
+  <div>
+    <div class="big">&#9888; PAST SHIFT: Shift {{ opening.shift }} · {{ opening.date|date:"l, M j, Y" }} — not today</div>
+    <div style="font-size:12px; margin-top:2px;">Fill in the numbers of <b>that</b> day, then press Submit. Opened by Audit until {{ opening.expires_at|date:"M j, g:i A" }}.</div>
+  </div>
+  <a href="{% url 'entry' %}" class="btn secondary small" style="text-decoration:none;">Back to today's form</a>
+</div>
+{% elif openings %}
+<div class="card" style="border:1px solid #B5D4F4; background:#F4F8FD;">
+  <h3 style="margin-bottom:4px;">Missed shifts opened by Audit ({{ openings|length }})</h3>
+  <div style="font-size:12px; color:#5C5A52; margin-bottom:10px;">Open the form of the shift, fill it in and press Submit — before the time shown.</div>
+  <div style="overflow-x:auto;">
+  <table style="margin:0;">
+    <thead><tr><th>Date</th><th>Shift</th><th>Open until</th><th></th></tr></thead>
+    <tbody>
+    {% for o in openings %}
+      <tr>
+        <td style="white-space:nowrap;">{{ o.date|date:"D, M j, Y" }}</td>
+        <td>Shift {{ o.shift }}</td>
+        <td style="white-space:nowrap;">{{ o.expires_at|date:"M j, g:i A" }}</td>
+        <td style="text-align:right;"><a href="?opening={{ o.id }}" class="btn small" style="text-decoration:none; white-space:nowrap;">Open form</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endif %}
+
+{% if today and not opening %}
 <div id="bizNotice" style="font-size:12px; color:#8A2F25; background:#FBEAE7; border-radius:6px; padding:6px 10px; margin:0 0 14px;{% if not outside_hours %} display:none;{% endif %}">Your branch is closed right now, so a report <b>cannot be submitted</b>. Submit during opening hours.</div>
 {% endif %}
 
-<form method="post" id="entryForm" enctype="multipart/form-data">
+<form method="post" id="entryForm" enctype="multipart/form-data"{% if opening %} class="past-shift"{% endif %}>
   {% csrf_token %}
+  {% if opening %}<input type="hidden" name="opening_id" value="{{ opening.id }}">{% endif %}
 
   <div class="card">
     <h3>Shift Details</h3>
@@ -50,11 +101,15 @@
       <div class="shift-pills" role="radiogroup" aria-label="Shift">
         <span class="shift-lbl">Shift</span>
         {% for value, label in shift_choices %}
+        {% if opening %}
+        <label class="shift-pill" {% if value != opening.shift %}style="opacity:.45;cursor:not-allowed"{% endif %}><input type="radio" name="shift" value="{{ value }}" {% if value == opening.shift %}checked{% else %}disabled{% endif %} required><span>{{ label }}</span></label>
+        {% else %}
         <label class="shift-pill" {% if value in done_shifts %}title="Already submitted" style="opacity:.45;cursor:not-allowed"{% endif %}><input type="radio" name="shift" value="{{ value }}" {% if value in done_shifts %}disabled{% elif not done_shifts and forloop.first %}checked{% endif %} required><span>{{ label }}{% if value in done_shifts %} ✓{% endif %}</span></label>
+        {% endif %}
         {% endfor %}
       </div>
-      <span id="chipOpen" class="hrs-chip hrs-open" {% if not branch_hours %}style="display:none"{% endif %}>Opens <b id="chipOpenTime">{{ branch_hours.open }}</b></span>
-      <span id="chipClose" class="hrs-chip hrs-close" {% if not branch_hours %}style="display:none"{% endif %}>Closes <b id="chipCloseTime">{{ branch_hours.close }}</b><small id="chipNextDay" {% if not branch_hours.next_day %}style="display:none"{% endif %}> (next day)</small></span>
+      {% if not opening %}<span id="chipOpen" class="hrs-chip hrs-open" {% if not branch_hours %}style="display:none"{% endif %}>Opens <b id="chipOpenTime">{{ branch_hours.open }}</b></span>
+      <span id="chipClose" class="hrs-chip hrs-close" {% if not branch_hours %}style="display:none"{% endif %}>Closes <b id="chipCloseTime">{{ branch_hours.close }}</b><small id="chipNextDay" {% if not branch_hours.next_day %}style="display:none"{% endif %}> (next day)</small></span>{% endif %}
     </div>
     <div class="grid" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));">
       <div><label>Branch</label>
@@ -65,7 +120,10 @@
         {% endif %}
       </div>
       <div><label>Date</label>
-        {% if today %}
+        {% if opening %}
+          <input value="{{ opening.date|date:'l, M j, Y' }}" disabled style="font-weight:700; color:#8A5410; background:#FDF1E3; border-color:#E8A33D;">
+          <div style="font-size:11px; color:#8A5410; margin-top:3px;">Past shift opened by Audit{% if today %} · today is {{ today|date:"D, M j" }}{% endif %}</div>
+        {% elif today %}
           <input id="bizDate" value="{{ today|date:'Y-m-d' }}" disabled>
           <div style="font-size:11px; color:#9A9585; margin-top:3px;">Updates automatically</div>
         {% else %}
@@ -187,6 +245,20 @@
 
   <button type="submit" class="btn" id="submitBtn"{% if outside_hours %} disabled{% endif %}>Submit</button>
 </form>
+
+{% if opening %}
+<div id="pastModal" class="late-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="pastTitle">
+  <div class="late-box">
+    <h3 id="pastTitle">&#9888; Is this the right day?</h3>
+    <p>You are submitting <b>Shift {{ opening.shift }} for {{ opening.date|date:"l, M j, Y" }}</b>{% if today %} — not today ({{ today|date:"D, M j" }}){% endif %}.</p>
+    <p>Check that the cash, visa and photos are from <b>that</b> day.</p>
+    <div class="late-actions">
+      <button type="button" class="btn secondary" id="pastCancel">Cancel</button>
+      <button type="button" class="btn" id="pastOk">Yes, submit</button>
+    </div>
+  </div>
+</div>
+{% endif %}
 
 <div id="lateModal" class="late-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="lateTitle">
   <div class="late-box">
@@ -344,8 +416,10 @@ document.querySelectorAll('.calc-input').forEach(inp => inp.addEventListener('in
 addVisaRow();
 calcAll();
 
+const ENTRY_OPENING = {% if opening %}true{% else %}false{% endif %};   // an earlier shift opened by Audit: no "today" rules
 // ---- the date, opening hours and the "outside hours" notice update by themselves ----
 (function(){
+  if (ENTRY_OPENING) return;
   const URL = "{% url 'business_date' %}";
   const $ = id => document.getElementById(id);
   function show(el, on, display){ if (el) el.style.display = on ? (display || '') : 'none'; }
@@ -380,7 +454,7 @@ calcAll();
 // ---- Submit while the branch is closed: not allowed ----
 (function(){
   const form = document.getElementById('entryForm'), modal = document.getElementById('lateModal');
-  if (!form || !modal) return;
+  if (!form || !modal || ENTRY_OPENING) return;
   const URL = "{% url 'business_date' %}";
   let passThrough = false, lastFocus = null;
   async function stateNow(){                       // ask the server right now (the page may have been open for hours)
@@ -407,6 +481,102 @@ calcAll();
   document.getElementById('lateCancel').addEventListener('click', closeDialog);
   modal.addEventListener('click', e => { if (e.target === modal) closeDialog(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && modal.style.display !== 'none') closeDialog(); });
+})();
+
+// ---- A past shift: confirm the day before sending ----
+(function(){
+  const form = document.getElementById('entryForm'), modal = document.getElementById('pastModal');
+  if (!form || !modal || !ENTRY_OPENING) return;
+  let confirmed = false;
+  const close = () => { modal.style.display = 'none'; document.getElementById('submitBtn').focus(); };
+  form.addEventListener('submit', e => {
+    if (confirmed) return;
+    e.preventDefault();
+    modal.style.display = 'flex';
+    document.getElementById('pastCancel').focus();
+  });
+  document.getElementById('pastCancel').addEventListener('click', close);
+  modal.addEventListener('click', e => { if (e.target === modal) close(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && modal.style.display !== 'none') close(); });
+  document.getElementById('pastOk').addEventListener('click', function(){
+    this.disabled = true;                      // no double submit
+    confirmed = true;
+    modal.style.display = 'none';
+    if (form.requestSubmit) form.requestSubmit(); else form.submit();
+    setTimeout(() => { this.disabled = false; }, 1500);   // usable again if the send was stopped (e.g. a missing photo)
+  });
+})();
+
+// ---- Draft: everything typed is kept in this browser, so a page reload (e.g. a "Not saved" error) loses nothing.
+// Photos cannot be kept by the browser — they must be chosen again. The draft is removed once the report is submitted.
+(function(){
+  const form = document.getElementById('entryForm');
+  if (!form) return;
+  const KEY = 'entryDraft:{{ user.id }}{% if opening %}:op{{ opening.id }}{% endif %}', MAX_AGE = 16 * 3600 * 1000;
+  const SKIP = ['csrfmiddlewaretoken', 'shift', 'aed_exchange_rate', 'staff_discount', 'visa_row[]', 'visa_serial[]', 'visa_amount[]', 'discount_row_amount[]'];
+  const store = {
+    get(){ try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { return null; } },
+    set(d){ try { localStorage.setItem(KEY, JSON.stringify(d)); } catch (e) {} },
+    clear(){ try { localStorage.removeItem(KEY); } catch (e) {} },
+  };
+  const singles = () => Array.from(form.querySelectorAll('input[name], textarea[name]'))
+    .filter(el => el.type !== 'file' && el.type !== 'radio' && el.type !== 'hidden' && !el.disabled && SKIP.indexOf(el.name) === -1);
+
+  function collect(){
+    const shift = form.querySelector('[name="shift"]:checked');
+    const fields = {};
+    singles().forEach(el => { fields[el.name] = el.value; });
+    return {
+      t: Date.now(),
+      shift: shift ? shift.value : '',
+      aed: document.getElementById('hasAedCheckbox').checked,
+      fields,
+      discount: Array.from(form.querySelectorAll('[name="discount_row_amount[]"]')).map(i => i.value),
+      visa: Array.from(form.querySelectorAll('#visaRows .visa-row')).map(r => ({
+        serial: r.querySelector('[name="visa_serial[]"]').value, amount: r.querySelector('[name="visa_amount[]"]').value })),
+    };
+  }
+  const filled = v => !/^[0.\s]*$/.test(String(v == null ? '' : v));   // anything other than empty / 0 / 0.000
+  function hasData(d){
+    return d.aed || Object.values(d.fields).some(filled) || d.discount.some(filled) || d.visa.some(v => filled(v.serial) || filled(v.amount));
+  }
+  function save(){ const d = collect(); if (hasData(d)) store.set(d); else store.clear(); }
+
+  function restore(d){
+    const sh = form.querySelector('[name="shift"][value="' + d.shift + '"]');
+    if (sh && !sh.disabled) sh.checked = true;
+    const aed = document.getElementById('hasAedCheckbox');
+    if (d.aed) { aed.checked = true; toggleAedSection(); }
+    singles().forEach(el => { if (Object.prototype.hasOwnProperty.call(d.fields, el.name)) el.value = d.fields[el.name]; });
+    const addDisc = document.getElementById('addDiscountRow');
+    for (let i = form.querySelectorAll('[name="discount_row_amount[]"]').length; i < d.discount.length; i++) addDisc.click();
+    form.querySelectorAll('[name="discount_row_amount[]"]').forEach((inp, i) => {
+      if (i < d.discount.length) { inp.value = d.discount[i]; inp.dispatchEvent(new Event('input', { bubbles: true })); }
+    });
+    for (let i = form.querySelectorAll('#visaRows .visa-row').length; i < d.visa.length; i++) addVisaRow();
+    form.querySelectorAll('#visaRows .visa-row').forEach((r, i) => {
+      if (i >= d.visa.length) return;
+      r.querySelector('[name="visa_serial[]"]').value = d.visa[i].serial;
+      r.querySelector('[name="visa_amount[]"]').value = d.visa[i].amount;
+    });
+    calcAll();
+    form.dispatchEvent(new Event('input', { bubbles: true }));   // refresh the "receipt required" hints
+
+    const note = document.createElement('div');
+    note.style.cssText = 'display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; background:#FFF6D6; color:#6B4E00; border:1px solid #E8C98A; border-radius:10px; padding:10px 14px; margin:0 0 14px; font-size:13px;';
+    note.innerHTML = '<span><b>Your typed entries were brought back.</b> Please choose the photos / PDFs again before you submit.</span>' +
+                     '<button type="button" class="btn secondary small">Start a new form</button>';
+    note.querySelector('button').addEventListener('click', () => { store.clear(); location.href = location.pathname; });
+    form.parentNode.insertBefore(note, form);
+  }
+
+  const d = store.get();
+  const doneShift = d && d.shift && (form.querySelector('[name="shift"][value="' + d.shift + '"]') || {}).disabled;
+  if (d && (Date.now() - d.t > MAX_AGE || doneShift)) store.clear();   // too old, or that shift was already submitted
+  else if (d && hasData(d)) restore(d);
+
+  ['input', 'change'].forEach(ev => form.addEventListener(ev, save));
+  form.addEventListener('click', e => { if (e.target.closest('button')) setTimeout(save, 0); });   // + Add / Remove rows
 })();
 </script>
 {% endif %}
