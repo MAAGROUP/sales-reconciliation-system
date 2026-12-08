@@ -486,3 +486,27 @@ class ShiftOpeningTests(AuditFlowTestCase):
     def _in(hours):
         from django.utils import timezone
         return timezone.now() + datetime.timedelta(hours=hours)
+
+
+class BranchLoginFailureReasonTests(TestCase):
+    """A failed waiter login records in the Audit Log which part was wrong."""
+
+    def setUp(self):
+        self.branch = Branch.objects.create(name='Login Branch', code='LGN')
+        self.user = User.objects.create_user('waiter_lgn', password='pass12345')
+        UserProfile.objects.create(user=self.user, role='waiter', branch=self.branch, punch_id='1234')
+
+    def reason_for(self, code='LGN', punch='1234', password='pass12345'):
+        r = self.client.post('/login/', {'branch_code': code, 'punch_id': punch, 'password': password}, follow=True)
+        self.shown = [str(m) for m in r.context['messages']]
+        return ActivityLog.objects.filter(action='login_failed').latest('id')
+
+    def test_each_failure_names_its_reason(self):
+        self.assertIn('unknown branch code', self.reason_for(code='NOPE').description)
+        self.assertIn('Branch code not found', self.shown[0])
+        self.assertIn('unknown Punch ID', self.reason_for(punch='9999').description)
+        self.assertIn('Punch ID is not registered', self.shown[0])
+        log = self.reason_for(password='wrong-pass')
+        self.assertIn('wrong password', log.description)
+        self.assertIn('Wrong password', self.shown[0])
+        self.assertEqual(log.username_snapshot, self.user.username)

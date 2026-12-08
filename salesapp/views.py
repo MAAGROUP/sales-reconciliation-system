@@ -75,8 +75,8 @@ def branch_login_view(request):
         branch = Branch.objects.filter(code__iexact=branch_code).first() if branch_code else None
         if not branch:
             _register_failed_attempt(cache_key)
-            log_activity(request, 'login_failed', description=f'branch code: {branch_code}')
-            messages.error(request, 'Invalid branch code, Punch ID, or password.')
+            log_activity(request, 'login_failed', description=f'unknown branch code — branch code: {branch_code}')
+            messages.error(request, 'Branch code not found. Type the branch code (e.g. B-MU003), not the branch name.')
             return redirect('login')
         if not branch.is_active:
             messages.error(request, 'This branch is deactivated. Contact your admin.')
@@ -85,13 +85,13 @@ def branch_login_view(request):
         profile = _find_waiter_by_punch(branch, punch_id)
         if not profile:
             _register_failed_attempt(cache_key)
-            log_activity(request, 'login_failed', description=f'branch code: {branch_code}, punch id: {punch_id}')
-            messages.error(request, 'Invalid branch code, Punch ID, or password.')
+            log_activity(request, 'login_failed', description=f'unknown Punch ID — branch code: {branch_code}, punch id: {punch_id}')
+            messages.error(request, 'This Punch ID is not registered at this branch. Check your Punch ID.')
             return redirect('login')
         if not profile.user.check_password(password):
             _register_failed_attempt(cache_key)
-            log_activity(request, 'login_failed', description=f'branch code: {branch_code}, punch id: {punch_id}', username_override=profile.user.username)
-            messages.error(request, 'Invalid branch code, Punch ID, or password.')
+            log_activity(request, 'login_failed', description=f'wrong password — branch code: {branch_code}, punch id: {punch_id}', username_override=profile.user.username)
+            messages.error(request, 'Wrong password. Please try again.')
             return redirect('login')
         if not profile.user.is_active:
             if profile.pending_approval:
