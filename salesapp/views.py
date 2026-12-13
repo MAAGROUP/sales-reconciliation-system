@@ -1,6 +1,7 @@
 import re
 import secrets
 import hashlib
+import ipaddress
 import unicodedata
 import csv
 import datetime
@@ -26,7 +27,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 
 from django.views.decorators.http import require_POST
 from .constants import DENOMS, AED_DENOMS, DELIVERY_SOURCES, SHIFT_CHOICES
-from .decorators import role_required
+from .decorators import role_required, ALLOWED_UPLOAD_EXT
 from .models import Branch, ShiftEntry, CollectorHandover, UserProfile, VisaMachineFile, NotesFile, ActivityLog, DayClose, ShiftOpening, BankDeposit, BankDepositFile, BankDepositEvent, WaiterResetLink, _fmt12
 
 
@@ -55,6 +56,29 @@ def login_view(request):
     return render(request, 'salesapp/login.html')
 
 
+def admin_login_view(request, extra_context=None):
+    """The /admin/ login, with the same lockout as the staff login: both count on
+    one counter per username, so 5 wrong passwords lock the account for a few
+    minutes whichever page they were typed on. Tries are written to the audit log."""
+    from django.contrib import admin
+    if request.method != 'POST':
+        return admin.site.login(request, extra_context)
+    username = request.POST.get('username', '').strip()
+    cache_key = f'login_attempts:{username.lower()}'
+    if _is_locked_out(cache_key):
+        log_activity(request, 'login_failed', description='admin page: account locked', username_override=username)
+        messages.error(request, 'Too many failed attempts. Please wait a few minutes and try again.')
+        return redirect(request.get_full_path())
+    response = admin.site.login(request, extra_context)
+    if response.status_code == 302 and request.user.is_authenticated:
+        _clear_attempts(cache_key)
+        log_activity(request, 'login_success', user=request.user, description='admin page')
+    else:
+        _register_failed_attempt(cache_key)
+        log_activity(request, 'login_failed', description='admin page', username_override=username)
+    return response
+
+
 def branch_login_view(request):
     """Login for branch waiters: branch code + Punch ID (identifies *which*
     waiter at that branch — a branch can now have several, one per shift) +
@@ -66,7 +90,7 @@ def branch_login_view(request):
         branch_code = request.POST.get('branch_code', '').strip()
         punch_id = request.POST.get('punch_id', '').strip()
         password = request.POST.get('password', '')
-        cache_key = f'login_attempts:branch:{branch_code.lower()}:{punch_id.lower()}'
+        cache_key = _waiter_login_key(branch_code, punch_id)
 
         if _is_locked_out(cache_key):
             messages.error(request, 'Too many failed attempts. Please wait a few minutes and try again.')
@@ -95,7 +119,7 @@ def branch_login_view(request):
             return redirect('login')
         if not profile.user.is_active:
             if profile.pending_approval:
-                messages.error(request, 'Your registration is waiting for admin approval. You can log in once it is approved.')
+                messages.error(request, 'Your registration is waiting for Audit approval. You can log in once it is approved.')
             else:
                 messages.error(request, 'This account is deactivated. Contact your admin.')
             return redirect('login')
@@ -110,10 +134,10 @@ def branch_login_view(request):
     })
 
 
-# A waiter who registers through the public link is active immediately — the
-# only gate is the branch code, checked against the code stored on that branch.
-# (Set to True to make new registrations wait for an admin to approve them.)
-SELF_REGISTRATION_NEEDS_APPROVAL = False
+# A waiter who registers through the public link waits until Audit approves the
+# account on the Waiter Users page. The branch code alone is no gate: the
+# register page shows every branch's code, so anyone could sign up.
+SELF_REGISTRATION_NEEDS_APPROVAL = True
 REGISTER_MAX_ATTEMPTS = 10
 
 
@@ -147,7 +171,7 @@ def register_view(request):
             error = 'Please fill in every field.'
         elif not branch.code:
             error = f'{branch.name} has no branch code saved yet. Please ask your admin.'
-        elif form['branch_code'] and form['branch_code'].lower() != branch.code.lower():
+        elif form['branch_code'].lower() != branch.code.lower():
             cache.set(cache_key, cache.get(cache_key, 0) + 1, LOGIN_LOCKOUT_SECONDS)
             error = 'That branch code does not match the selected branch.'
         elif _find_waiter_by_punch(branch, form['punch_id']):
@@ -175,7 +199,8 @@ def register_view(request):
             log_activity(request, 'user_created', username_override=username,
                          description=f'self-registered waiter "{form["name"]}" at {branch.name} ({username})')
             if needs_approval:
-                done = 'pending'
+                messages.success(request, f'Thank you {form["name"]}! Your registration was sent. You can log in once Audit approves your account.')
+                return redirect('login')
             else:
                 messages.success(request, f'Welcome {form["name"]}! You are registered — log in below.')
                 return redirect(reverse('login') + '?' + urlencode({'branch_code': branch.code, 'punch_id': form['punch_id']}))
@@ -183,6 +208,19 @@ def register_view(request):
     return render(request, 'salesapp/register.html', {
         'branches': branches, 'form': form, 'error': error, 'done': done,
     })
+
+
+@login_required
+def protected_media_view(request, path):
+    """Uploaded attachments (visa slips, receipts, cash proofs, bank deposits) are
+    served only to someone who is logged in; a copied /media/ link opened while
+    logged out goes to the login page instead of showing the file."""
+    from django.views.static import serve
+    if getattr(request.user, 'profile', None) is None and not request.user.is_superuser:
+        raise PermissionDenied('Your account does not have access to this file.')
+    response = serve(request, path, document_root=settings.MEDIA_ROOT)
+    response['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @require_POST
@@ -280,6 +318,13 @@ def _clear_attempts(cache_key):
     cache.delete(cache_key)
 
 
+def _waiter_login_key(branch_code, punch_id):
+    """The failed-login counter for one waiter. Built from the same normalised
+    branch code and Punch ID the login lookup uses, so 123, 0123 and ١٢٣ share
+    one counter, and the Unlock button and Locked badge find the same key."""
+    return f'login_attempts:branch:{_norm_branch_code(branch_code)}:{_norm_punch(punch_id)}'
+
+
 def _parse_visa_rows(request):
     """One dict per submitted visa row, carrying that row's own receipt.
     Receipts are matched by row number (visa_attachment_<n>), never by their
@@ -301,7 +346,7 @@ def _parse_visa_rows(request):
     return rows
 
 
-_NOTE_FILE_EXT = ('.pdf', '.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.bmp')
+_NOTE_FILE_EXT = ALLOWED_UPLOAD_EXT
 
 
 def _save_notes_files(entry, request):
@@ -626,10 +671,29 @@ def _visa_urls(entry):
 
 
 def _client_ip(request):
-    forwarded = request.META.get('HTTP_X_FORWARDED_FOR')
-    if forwarded:
-        return forwarded.split(',')[0].strip()
-    return request.META.get('REMOTE_ADDR')
+    """The visitor's IP for the audit trail and per-IP limits.
+
+    X-Forwarded-For is written by whoever sends the request, so it is trusted only
+    when the request reached us from a proxy on our own machine/network (nginx and
+    the like connect from a private or loopback address). Even then only the LAST
+    address is taken: that one is added by the proxy itself; anything before it
+    came from the visitor and may be made up. A request straight from the internet
+    ignores the header and uses the real connection address."""
+    remote = (request.META.get('REMOTE_ADDR') or '').strip()
+    forwarded = request.META.get('HTTP_X_FORWARDED_FOR', '')
+    if forwarded and remote:
+        try:
+            via_proxy = ipaddress.ip_address(remote)
+            via_proxy = via_proxy.is_private or via_proxy.is_loopback
+        except ValueError:
+            via_proxy = False
+        if via_proxy:
+            last = forwarded.split(',')[-1].strip()
+            try:
+                return str(ipaddress.ip_address(last))
+            except ValueError:
+                pass
+    return remote or None
 
 
 def log_activity(request, action, description='', user=None, username_override=None, details=''):
@@ -1542,7 +1606,7 @@ def create_user_view(request):
     for u in users_list:
         profile = getattr(u, 'profile', None)
         if profile and profile.role == 'waiter' and profile.branch and profile.branch.code:
-            key = f'login_attempts:branch:{profile.branch.code.lower()}'
+            key = _waiter_login_key(profile.branch.code, profile.punch_id)
         else:
             key = f'login_attempts:{u.username.lower()}'
         u.is_locked = _is_locked_out(key)
@@ -2569,7 +2633,7 @@ def unlock_user_view(request, user_id):
     target = get_object_or_404(User.objects.select_related('profile'), id=user_id)
     profile = getattr(target, 'profile', None)
     if profile and profile.role == 'waiter' and profile.branch and profile.branch.code:
-        key = f'login_attempts:branch:{profile.branch.code.lower()}'
+        key = _waiter_login_key(profile.branch.code, profile.punch_id)
     else:
         key = f'login_attempts:{target.username.lower()}'
     cache.delete(key)
@@ -3057,11 +3121,9 @@ RESET_LINK_HOURS = 24
 
 
 def _waiter_login_keys(profile):
-    keys = []
     if profile.branch and profile.branch.code:
-        code = profile.branch.code.lower()
-        keys += [f'login_attempts:branch:{code}', f'login_attempts:branch:{code}:{(profile.punch_id or "").lower()}']
-    return keys
+        return [_waiter_login_key(profile.branch.code, profile.punch_id)]
+    return []
 
 
 def _waiter_or_404(user_id):
@@ -3073,6 +3135,8 @@ def _waiter_or_404(user_id):
 def waiter_users_view(request):
     waiters = list(User.objects.select_related('profile', 'profile__branch').filter(profile__role='waiter')
                    .order_by('profile__branch__name', 'profile__head_cashier_name'))
+    for w in waiters:
+        w.is_locked = any(_is_locked_out(k) for k in _waiter_login_keys(w.profile))
     return render(request, 'salesapp/waiter_users.html', {
         'waiters': waiters, 'new_link': request.session.pop('new_reset_link', None),
         'link_hours': RESET_LINK_HOURS, 'active_tab': 'waiter_users',
@@ -3091,6 +3155,19 @@ def waiter_toggle_active_view(request, user_id):
     state = 'activated' if target.is_active else 'deactivated'
     log_activity(request, f'user_{state}', description=f'{target.username} (waiter {target.profile.head_cashier_name})')
     messages.success(request, f'{target.profile.head_cashier_name or target.username} {state}.')
+    return redirect('waiter_users')
+
+
+@role_required('audit')
+@require_POST
+def waiter_unlock_view(request, user_id):
+    """Clear a waiter's failed-login lock (after too many wrong passwords), so they
+    can try again now instead of waiting for the lock to expire."""
+    target = _waiter_or_404(user_id)
+    for key in _waiter_login_keys(target.profile):
+        _clear_attempts(key)
+    log_activity(request, 'account_unlocked', description=f'{target.username} (waiter {target.profile.head_cashier_name})')
+    messages.success(request, f'{target.profile.head_cashier_name or target.username} has been unlocked and can log in again.')
     return redirect('waiter_users')
 
 

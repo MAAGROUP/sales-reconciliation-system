@@ -30,13 +30,14 @@ document.getElementById('copyLink').onclick=function(){
     <thead><tr><th>Branch</th><th>Head Cashier</th><th>Punch ID</th><th>Username</th><th>Status</th><th></th></tr></thead>
     <tbody>
     {% for w in waiters %}
-      <tr>
+      <tr {% if w.is_locked %}style="background:#FBE9E6;"{% endif %}>
         <td>{{ w.profile.branch.name|default:"-" }}</td>
         <td>{{ w.profile.head_cashier_name|default:"-" }}</td>
         <td>{{ w.profile.punch_id|default:"-" }}</td>
         <td>{{ w.username }}</td>
-        <td>{% if w.profile.pending_approval %}<span class="badge" style="background:#FFF3D6; color:#8A6410;">Waiting for approval</span>{% elif w.is_active %}<span class="badge ok">Active</span>{% else %}<span class="badge flag">Inactive</span>{% endif %}</td>
+        <td>{% if w.profile.pending_approval %}<span class="badge" style="background:#FFF3D6; color:#8A6410;">Waiting for approval</span>{% elif w.is_active %}<span class="badge ok">Active</span>{% else %}<span class="badge flag">Inactive</span>{% endif %}{% if w.is_locked %} <span class="badge flag" title="Too many wrong passwords">Locked</span>{% endif %}</td>
         <td style="white-space:nowrap;">
+          {% if w.is_locked %}<button type="button" class="btn small wu-act" data-act="unlock" data-url="{% url 'waiter_unlock' w.id %}" data-name="{{ w.profile.head_cashier_name|default:w.username }}">Unlock</button>{% endif %}
           {% if w.is_active %}<button type="button" class="btn small wu-act" data-act="link" data-url="{% url 'waiter_reset_link' w.id %}" data-name="{{ w.profile.head_cashier_name|default:w.username }}">Password link</button>{% endif %}
           <button type="button" class="btn small secondary wu-act" data-act="toggle" data-url="{% url 'waiter_toggle_active' w.id %}" data-name="{{ w.profile.head_cashier_name|default:w.username }}" data-active="{{ w.is_active|yesno:'1,0' }}">{% if w.profile.pending_approval %}Approve{% elif w.is_active %}Deactivate{% else %}Activate{% endif %}</button>
           <button type="button" class="btn small secondary wu-act" data-act="delete" data-url="{% url 'waiter_delete' w.id %}" data-name="{{ w.profile.head_cashier_name|default:w.username }}" style="color:#B94A3F;">Delete</button>
@@ -68,6 +69,7 @@ document.getElementById('copyLink').onclick=function(){
     var b=e.target.closest('.wu-act'); if(!b) return; cur=b;
     var a=b.dataset.act, t, txt, ok;
     if(a==='link'){ t='Create a password link?'; ok='Create link'; txt='A one-time link, valid for {{ link_hours }} hours. Any older link for this waiter stops working.'; }
+    else if(a==='unlock'){ t='Unlock this waiter?'; ok='Unlock'; txt='The account was locked after too many wrong passwords. Unlocking lets the waiter try to log in again right away.'; }
     else if(a==='delete'){ t='Delete this waiter?'; ok='Delete'; txt='The account is deleted for good. Their past shifts stay in the system.'; }
     else if(b.dataset.active==='1'){ t='Deactivate this account?'; ok='Deactivate'; txt='The waiter will not be able to log in until you activate it again.'; }
     else { t='Activate this account?'; ok='Activate'; txt='The waiter will be able to log in.'; }

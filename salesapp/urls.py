@@ -18,6 +18,7 @@ urlpatterns = [
     path('settings/waiters/', views.waiter_users_view, name='waiter_users'),
     path('settings/waiters/<int:user_id>/toggle-active/', views.waiter_toggle_active_view, name='waiter_toggle_active'),
     path('settings/waiters/<int:user_id>/delete/', views.waiter_delete_view, name='waiter_delete'),
+    path('settings/waiters/<int:user_id>/unlock/', views.waiter_unlock_view, name='waiter_unlock'),
     path('settings/waiters/<int:user_id>/reset-link/', views.waiter_reset_link_view, name='waiter_reset_link'),
     path('reset-password/<str:token>/', views.waiter_reset_password_view, name='waiter_reset_password'),
     path('entry/business-date/', views.business_date_view, name='business_date'),
