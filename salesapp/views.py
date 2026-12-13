@@ -13,6 +13,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.hashers import make_password
 from django.contrib.auth.models import User
 from django.http import Http404, HttpResponse, JsonResponse, QueryDict
 from django.shortcuts import render, redirect, get_object_or_404
@@ -21,6 +22,7 @@ from django.core.cache import cache
 from django.template.defaultfilters import date as date_filter
 from django.views.decorators.cache import never_cache
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.db.models import Sum, Q, Count, Min
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -181,24 +183,40 @@ def register_view(request):
         elif password != password2:
             error = 'The two passwords do not match.'
         else:
-            base_username = f'waiter_{branch.code or branch.id}'.lower().replace(' ', '')
-            username, suffix = base_username, 1
-            while User.objects.filter(username=username).exists():
-                suffix += 1
-                username = f'{base_username}_{suffix}'
             needs_approval = SELF_REGISTRATION_NEEDS_APPROVAL
-            user = User.objects.create_user(username=username)
-            user.set_password(password)  # hashed, never stored in plain text
-            user.is_active = not needs_approval
-            user.save()
-            UserProfile.objects.create(
-                user=user, role='waiter', branch=branch,
-                head_cashier_name=form['name'], punch_id=form['punch_id'],
-                pending_approval=needs_approval,
-            )
-            log_activity(request, 'user_created', username_override=username,
-                         description=f'self-registered waiter "{form["name"]}" at {branch.name} ({username})')
-            if needs_approval:
+            hashed = make_password(password)  # hashed, never stored in plain text (slow, so done before the lock)
+            # A double tap on Register sends two requests at once: both passed the Punch ID check
+            # above before either was saved, and the waiter was registered twice. Locking the
+            # branch row makes the second request wait, then see the first one and stop.
+            with transaction.atomic():
+                Branch.objects.select_for_update().filter(id=branch.id).first()
+                existing = _find_waiter_by_punch(branch, form['punch_id'])
+                if existing:
+                    username = None
+                else:
+                    base_username = f'waiter_{branch.code or branch.id}'.lower().replace(' ', '')
+                    username, suffix = base_username, 1
+                    while User.objects.filter(username=username).exists():
+                        suffix += 1
+                        username = f'{base_username}_{suffix}'
+                    user = User.objects.create(username=username, password=hashed, is_active=not needs_approval)
+                    UserProfile.objects.create(
+                        user=user, role='waiter', branch=branch,
+                        head_cashier_name=form['name'], punch_id=form['punch_id'],
+                        pending_approval=needs_approval,
+                    )
+            if username is None and existing.head_cashier_name.strip().casefold() != form['name'].casefold():
+                error = f'{branch.name} already has someone registered with this Punch ID ("{existing.punch_id}"). Check your Punch ID, or ask your admin.'
+            elif username is None:
+                # The same person's second tap: their first request already registered them.
+                messages.success(request, f'Thank you {form["name"]}! Your registration was already sent. You can log in once Audit approves it.')
+                return redirect('login')
+            else:
+                log_activity(request, 'user_created', username_override=username,
+                             description=f'self-registered waiter "{form["name"]}" at {branch.name} ({username})')
+            if error:
+                pass
+            elif needs_approval:
                 messages.success(request, f'Thank you {form["name"]}! Your registration was sent. You can log in once Audit approves your account.')
                 return redirect('login')
             else:
@@ -3133,8 +3151,9 @@ def _waiter_or_404(user_id):
 
 @role_required('audit')
 def waiter_users_view(request):
+    # Waiters waiting for approval come first, so Audit sees them without scrolling.
     waiters = list(User.objects.select_related('profile', 'profile__branch').filter(profile__role='waiter')
-                   .order_by('profile__branch__name', 'profile__head_cashier_name'))
+                   .order_by('-profile__pending_approval', 'profile__branch__name', 'profile__head_cashier_name'))
     for w in waiters:
         w.is_locked = any(_is_locked_out(k) for k in _waiter_login_keys(w.profile))
     return render(request, 'salesapp/waiter_users.html', {

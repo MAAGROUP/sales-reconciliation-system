@@ -66,5 +66,11 @@ function fillBranchCode(){
   document.getElementById('branchCode').value = (opt && opt.dataset.code) || '';
 }
 fillBranchCode();
+
+// One press sends the form once: a second tap (slow network) must not register the waiter twice.
+document.querySelector('form').addEventListener('submit', function(){
+  var b = this.querySelector('button[type="submit"]');
+  setTimeout(function(){ b.disabled = true; b.textContent = 'Sending…'; }, 0);
+});
 </script>
 {% endblock %}

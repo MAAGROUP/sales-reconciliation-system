@@ -25,3 +25,10 @@ def returned_deposits_count():
     """How many bank deposits Audit sent back and the collector has not corrected yet."""
     from salesapp.models import BankDeposit
     return BankDeposit.objects.filter(returned=True).count()
+
+
+@register.simple_tag
+def pending_waiters_count():
+    """How many self-registered waiters are waiting for Audit to approve them."""
+    from salesapp.models import UserProfile
+    return UserProfile.objects.filter(role='waiter', pending_approval=True).count()
