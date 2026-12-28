@@ -36,12 +36,13 @@
 
 <div class="card">
   <h3>Existing Branches ({{ branches|length }})</h3>
+  <input type="search" id="branchSearch" placeholder="Search branch name or code…" autocomplete="off" style="max-width:320px; margin-bottom:12px;">
   <div style="overflow-x:auto;">
   <table>
     <thead><tr><th>Name</th><th>Code</th><th>Opening date</th><th>Status</th><th>Actions</th></tr></thead>
     <tbody>
       {% for b in branches %}
-      <tr {% if not b.opened_on %}style="background:#FBE9E6;" title="No opening date yet"{% endif %}>
+      <tr class="branch-row" data-search="{{ b.name }} {{ b.code|default:'' }}" {% if not b.opened_on %}style="background:#FBE9E6;" title="No opening date yet"{% endif %}>
         <td>{{ b.name }}</td>
         <td>{{ b.code|default:"-" }}</td>
         <td>{% if b.opened_on %}{{ b.opened_on|date:"d M Y" }}{% else %}<span style="color:#C0392B; font-size:12px;">Not set</span>{% endif %}</td>
@@ -73,8 +74,26 @@
       {% empty %}
       <tr><td colspan="5" style="color:#8A8578;">No branches yet</td></tr>
       {% endfor %}
+      <tr id="branchNoMatch" style="display:none;"><td colspan="5" style="color:#8A8578;">No branch matches your search.</td></tr>
     </tbody>
   </table>
   </div>
 </div>
+<script>
+// Filter the branches as you type: by name or code, ignoring case, spaces and dashes.
+(function(){
+  var box = document.getElementById('branchSearch');
+  if(!box) return;
+  var norm = function(t){ return (t || '').toLowerCase().replace(/[\s\-_]+/g, ''); };
+  box.addEventListener('input', function(){
+    var q = norm(box.value), shown = 0;
+    document.querySelectorAll('.branch-row').forEach(function(tr){
+      var hit = !q || norm(tr.dataset.search).indexOf(q) !== -1;
+      tr.style.display = hit ? '' : 'none';
+      if(hit) shown++;
+    });
+    document.getElementById('branchNoMatch').style.display = shown ? 'none' : '';
+  });
+})();
+</script>
 {% endblock %}
