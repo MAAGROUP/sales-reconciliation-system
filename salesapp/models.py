@@ -1,6 +1,8 @@
 import datetime
 from decimal import Decimal
 from django.db import models
+from django.db.models import F, Value, CharField
+from django.db.models.functions import Concat, Lower, StrIndex, Substr
 from django.contrib.auth.models import User
 from .constants import DENOMS, AED_DENOMS, DELIVERY_SOURCES, SHIFT_CHOICES
 
@@ -34,6 +36,24 @@ def _fmt12(t):
     return f'{t.hour % 12 or 12}:{t.minute:02d} {"AM" if t.hour < 12 else "PM"}'
 
 
+def branch_brand(name):
+    """The brand is the first word of the branch name: "Kucu Al Khoud" -> "kucu"."""
+    return (name or '').strip().split(' ')[0].casefold()
+
+
+def _brand_expr(prefix=''):
+    # SQL for branch_brand(): the name up to its first space, lower-cased.
+    padded = Concat(F(prefix + 'name'), Value(' '), output_field=CharField())
+    return Lower(Substr(padded, 1, StrIndex(padded, Value(' ')) - 1))
+
+
+def branch_order(prefix=''):
+    """order_by() terms that list branches brand by brand, and inside a brand newest
+    first (see Branch.Meta.ordering). prefix is the path to the branch, e.g. 'branch__'
+    for a ShiftEntry query."""
+    return [_brand_expr(prefix), F(prefix + 'opened_on').desc(nulls_last=True), prefix + 'name']
+
+
 class Branch(models.Model):
     name = models.CharField(max_length=120, unique=True)
     code = models.CharField(max_length=20, unique=True, blank=True, null=True)
@@ -49,9 +69,19 @@ class Branch(models.Model):
     # The first business day the branch reports in this system. The Calendar counts a day with
     # no report as Missing only from this date on. Left empty: the date of its first report.
     start_date = models.DateField(null=True, blank=True)
+    # The day the branch opened. Used ONLY to list branches (brand by brand, newest first);
+    # it changes nothing else (the Missing days use start_date above).
+    opened_on = models.DateField(null=True, blank=True)
 
     class Meta:
-        ordering = ['name']
+        # Brand by brand (first word of the name), and inside a brand the newest branch
+        # first; a branch with no opening date yet goes at the bottom of its brand (shown in red).
+        ordering = branch_order()
+
+    def sort_key(self):
+        """The same order as Meta.ordering, for lists sorted in Python."""
+        return (branch_brand(self.name), self.opened_on is None,
+                -(self.opened_on.toordinal() if self.opened_on else 0), self.name.casefold())
 
     def __str__(self):
         return self.name

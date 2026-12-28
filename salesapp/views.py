@@ -30,7 +30,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 from .constants import DENOMS, AED_DENOMS, DELIVERY_SOURCES, SHIFT_CHOICES
 from .decorators import role_required, ALLOWED_UPLOAD_EXT
-from .models import Branch, ShiftEntry, CollectorHandover, UserProfile, VisaMachineFile, NotesFile, ActivityLog, DayClose, ShiftOpening, BankDeposit, BankDepositFile, BankDepositEvent, WaiterResetLink, _fmt12
+from .models import branch_order, Branch, ShiftEntry, CollectorHandover, UserProfile, VisaMachineFile, NotesFile, ActivityLog, DayClose, ShiftOpening, BankDeposit, BankDepositFile, BankDepositEvent, WaiterResetLink, _fmt12
 
 
 def login_view(request):
@@ -150,7 +150,7 @@ def register_view(request):
     if request.user.is_authenticated:
         return _redirect_after_login(request, request.user)
 
-    branches = Branch.objects.filter(is_active=True).order_by('name')
+    branches = Branch.objects.filter(is_active=True)
     form = {'name': '', 'punch_id': '', 'branch': '', 'branch_code': ''}
     done = None
     error = None
@@ -1017,7 +1017,7 @@ def _collector_qs_from(src):
         qs = qs.filter(reference_id__icontains=src['search_ref'].strip())
     valid = {v for v, _ in COLLECTED_OPTIONS}
     qs = _apply_collected(qs, [v for v in src.getlist('collected') if v in valid])
-    return qs.order_by('date', 'branch__name', 'shift')
+    return qs.order_by('date', *branch_order('branch__'), 'shift')
 
 
 def _filter_pairs(src):
@@ -1205,7 +1205,7 @@ def collector_view(request):
         else:
             e.simple_status = 'collected'
         group['total_cash'] += e.final_cash_total
-    branch_groups = sorted(branch_groups_map.values(), key=lambda g: g['branch'].name)
+    branch_groups = sorted(branch_groups_map.values(), key=lambda g: g['branch'].sort_key())
 
     # Sort each branch's entries by date (newest first) and flag the first
     # row of each date so the template can draw a divider line before it.
@@ -1510,7 +1510,7 @@ def dashboard_view(request):
     for e, _ in staged:
         group = branch_groups_map.setdefault(e.branch_id, {'branch': e.branch, 'total_actual': Decimal('0')})
         group['total_actual'] += e.sales_actual
-    branch_groups = sorted(branch_groups_map.values(), key=lambda g: g['branch'].name)
+    branch_groups = sorted(branch_groups_map.values(), key=lambda g: g['branch'].sort_key())
 
     context = {
         'review_log': review_log,
@@ -1643,6 +1643,11 @@ def add_branch_view(request):
     if request.method == 'POST':
         name = _clean_branch_name(request.POST.get('name', ''))
         code = request.POST.get('code', '').strip()
+        raw_opened = request.POST.get('opened_on', '').strip()
+        try:
+            opened_on = datetime.date.fromisoformat(raw_opened) if raw_opened else None
+        except ValueError:
+            opened_on = None
         _names = {_norm_branch_name(n) for n in Branch.objects.values_list('name', flat=True)}
         _codes = {_norm_branch_code(c) for c in Branch.objects.exclude(code__isnull=True).values_list('code', flat=True)}
         if not name:
@@ -1652,7 +1657,7 @@ def add_branch_view(request):
         elif code and _norm_branch_code(code) in _codes:
             messages.error(request, 'That branch code is already used.')
         else:
-            Branch.objects.create(name=name, code=code or None)
+            Branch.objects.create(name=name, code=code or None, opened_on=opened_on)
             log_activity(request, 'branch_created', description=f'{name} ({code or "-"})')
             messages.success(request, f'Branch "{name}" added.')
         return redirect('add_branch')
@@ -1928,7 +1933,7 @@ def _branch_picker_context(selected):
     which are ticked, a query-string fragment that keeps the choice in links,
     and a short label ('All KUCU, Fresh Seeb') for headings."""
     groups = {}
-    for b in Branch.objects.order_by('name'):
+    for b in Branch.objects.all():
         groups.setdefault(_brand_of(b.name), []).append(
             {'name': b.name, 'checked': b.name in selected, 'inactive': not b.is_active})
     ordered, parts, covered = [], [], set()
@@ -2158,7 +2163,7 @@ def audit_settings_view(request):
         return redirect('audit_settings')
 
     groups = {}
-    for b in Branch.objects.order_by('name'):
+    for b in Branch.objects.all():
         groups.setdefault(_brand_of(b.name), []).append({
             'id': b.id, 'name': b.name, 'inactive': not b.is_active,
             'start': _fmt12(b.day_cutoff), 'end': _fmt12(b.effective_end),
@@ -2201,7 +2206,7 @@ def _daily_report_context(request):
         qs = qs.filter(shift__in=shift_filter)
     collected_ctx = _collected_context(qs, selected_collected)
     qs = _apply_collected(qs, selected_collected)
-    entries = list(qs.order_by('-date', 'branch__name', 'shift'))
+    entries = list(qs.order_by('-date', *branch_order('branch__'), 'shift'))
 
     zero = Decimal('0')
 
@@ -2503,10 +2508,17 @@ def edit_branch_view(request, branch_id):
         except ValueError:
             messages.error(request, 'Please enter a valid start date.')
             return redirect('edit_branch', branch_id=branch.id)
+        raw_opened = request.POST.get('opened_on', '').strip()
+        try:
+            opened_on = datetime.date.fromisoformat(raw_opened) if raw_opened else None
+        except ValueError:
+            messages.error(request, 'Please enter a valid opening date.')
+            return redirect('edit_branch', branch_id=branch.id)
 
         branch.name = name
         branch.code = code or None
         branch.start_date = start_date
+        branch.opened_on = opened_on
         branch.save()
         log_activity(request, 'branch_edited', description=branch.name)
         messages.success(request, f'Branch "{branch.name}" updated.')
@@ -2709,7 +2721,7 @@ def archive_history_view(request):
     for e in qs:
         group = branch_groups_map.setdefault(e.branch_id, {'branch': e.branch, 'entries': []})
         group['entries'].append(e)
-    branch_groups = sorted(branch_groups_map.values(), key=lambda g: g['branch'].name)
+    branch_groups = sorted(branch_groups_map.values(), key=lambda g: g['branch'].sort_key())
 
     context = {
         'branch_groups': branch_groups,
@@ -2903,7 +2915,7 @@ def _deposit_cash_by_branch(date_from, date_to, excluded_ids=()):
     if excluded_ids:
         qs = qs.exclude(branch_id__in=list(excluded_ids))
     per = [{'id': r['branch'], 'name': r['branch__name'], 'cash': r['c'] or Decimal('0'), 'shifts': r['n']}
-           for r in qs.values('branch', 'branch__name').annotate(c=Sum('collector__cash_total'), n=Count('id')).order_by('branch__name')]
+           for r in qs.values('branch', 'branch__name', 'branch__opened_on').annotate(c=Sum('collector__cash_total'), n=Count('id')).order_by(*branch_order('branch__'))]
     return sum((p['cash'] for p in per), Decimal('0')), sum(p['shifts'] for p in per), per
 
 
@@ -3153,7 +3165,7 @@ def _waiter_or_404(user_id):
 def waiter_users_view(request):
     # Waiters waiting for approval come first, so Audit sees them without scrolling.
     waiters = list(User.objects.select_related('profile', 'profile__branch').filter(profile__role='waiter')
-                   .order_by('-profile__pending_approval', 'profile__branch__name', 'profile__head_cashier_name'))
+                   .order_by('-profile__pending_approval', *branch_order('profile__branch__'), 'profile__head_cashier_name'))
     for w in waiters:
         w.is_locked = any(_is_locked_out(k) for k in _waiter_login_keys(w.profile))
     return render(request, 'salesapp/waiter_users.html', {

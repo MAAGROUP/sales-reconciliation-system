@@ -4,7 +4,7 @@ from .models import Branch, ShiftEntry, CollectorHandover, UserProfile, VisaMach
 
 @admin.register(Branch)
 class BranchAdmin(admin.ModelAdmin):
-    list_display = ['name', 'code']
+    list_display = ['name', 'code', 'opened_on']
     search_fields = ['name', 'code']
 
 

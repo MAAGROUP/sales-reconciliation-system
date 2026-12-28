@@ -88,7 +88,7 @@
           const body = it.querySelector('[id^="branch-group-"]');
           if(body && body.style.display === 'block') open.push(it.querySelector('strong').textContent.trim());
         });
-        sessionStorage.setItem('colRestore', JSON.stringify({open: open, y: window.scrollY, branches: branchStepIndex, dates: dateStepIndex}));
+        sessionStorage.setItem('colRestore', JSON.stringify({open: open, y: window.scrollY, dates: dateStepIndex}));
       } catch(e) {}
       f.submit();
     });
@@ -189,35 +189,11 @@
   {% empty %}
   <div style="margin-top:16px; color:#8A8578; font-size:13px;">No submissions found</div>
   {% endfor %}
-  {% if branch_groups|length > 10 %}
-  <div style="margin-top:16px; text-align:center;">
-    <button type="button" class="btn secondary" id="showMoreBranchesBtn" onclick="showMoreBranches()">Show More Branches</button>
-  </div>
-  {% endif %}
 </div>
 
 <script>
-const BRANCH_STEPS = [10, 15, 20, 25];
 const DATE_STEPS = [2, 4, 7, 10];
-let branchStepIndex = 0;
 const dateStepIndex = {};
-
-function updateBranchVisibility(){
-  const items = document.querySelectorAll('.branch-item');
-  const limit = branchStepIndex < BRANCH_STEPS.length ? BRANCH_STEPS[branchStepIndex] : Infinity;
-  items.forEach(el => {
-    const idx = parseInt(el.dataset.index, 10);
-    el.style.display = idx < limit ? '' : 'none';
-  });
-  const btn = document.getElementById('showMoreBranchesBtn');
-  if(btn){
-    btn.style.display = (limit >= items.length) ? 'none' : '';
-  }
-}
-function showMoreBranches(){
-  branchStepIndex++;
-  updateBranchVisibility();
-}
 
 function updateDateVisibility(branchIdx){
   const stepIdx = dateStepIndex[branchIdx] || 0;
@@ -238,7 +214,6 @@ function showMoreDates(branchIdx){
 }
 
 document.addEventListener('DOMContentLoaded', function(){
-  updateBranchVisibility();
   document.querySelectorAll('[id^="showMoreDatesBtn-"]').forEach(btn => {
     const branchIdx = btn.id.replace('showMoreDatesBtn-', '');
     updateDateVisibility(branchIdx);
@@ -252,7 +227,6 @@ document.addEventListener('DOMContentLoaded', function(){
   let st = null;
   try { st = JSON.parse(sessionStorage.getItem('colRestore') || 'null'); sessionStorage.removeItem('colRestore'); } catch(e) {}
   if(!st) return;
-  if(typeof st.branches === 'number'){ branchStepIndex = st.branches; updateBranchVisibility(); }
   Object.keys(st.dates || {}).forEach(k => { dateStepIndex[k] = st.dates[k]; updateDateVisibility(k); });
   document.querySelectorAll('.branch-item').forEach(it => {
     const name = it.querySelector('strong').textContent.trim();

@@ -18,6 +18,11 @@
         <input type="date" name="start_date" value="{{ branch.start_date|date:'Y-m-d' }}">
         <div style="font-size:12px; color:#8A8578; margin-top:4px;">The branch calendar on the Audit page marks a day with no report as Missing only from this date on. Leave empty to start from the branch's first report.</div>
       </div>
+      <div>
+        <label>Opening date</label>
+        <input type="date" name="opened_on" value="{{ branch.opened_on|date:'Y-m-d' }}">
+        <div style="font-size:12px; color:#8A8578; margin-top:4px;">The day the branch opened. Used only to list branches: brand by brand, newest on top. It changes nothing else. A branch with no date is listed at the bottom of its brand, in red.</div>
+      </div>
     </div>
     <button type="submit" class="btn" style="margin-top:14px;">Save Changes</button>
     <a href="{% url 'add_branch' %}" class="btn secondary" style="margin-left:8px; text-decoration:none; display:inline-block;">Cancel</a>

@@ -71,9 +71,9 @@
 
   {% for group in branch_groups %}
   <div class="branch-item" id="calBranch{{ group.branch.id }}" data-index="{{ forloop.counter0 }}" data-branch-id="{{ group.branch.id }}" data-group="audit-group-{{ forloop.counter }}" style="margin-top:12px; border:1px solid #E7E4DB; border-radius:10px; overflow:hidden;">
-    <div onclick="toggleAuditGroup('audit-group-{{ forloop.counter }}')" style="display:flex; align-items:center; gap:16px; padding:12px 16px; background:#F0EEE7; cursor:pointer; flex-wrap:wrap;">
+    <div onclick="toggleAuditGroup('audit-group-{{ forloop.counter }}')" style="display:flex; align-items:center; gap:16px; padding:12px 16px; background:{% if group.branch.opened_on %}#F0EEE7{% else %}#FBE9E6{% endif %}; cursor:pointer; flex-wrap:wrap;"{% if not group.branch.opened_on %} title="No opening date yet"{% endif %}>
       <span id="arrow-audit-group-{{ forloop.counter }}" style="font-size:11px; color:#1F3B4D; display:inline-block; transition:transform 0.15s;">&#9654;</span>
-      <strong style="flex:0 0 160px; font-size:14px; color:#1F3B4D;">{{ group.branch.name }}</strong>
+      <strong style="flex:0 0 160px; font-size:14px; color:{% if group.branch.opened_on %}#1F3B4D{% else %}#B94A3F{% endif %};">{{ group.branch.name }}</strong>{% if not group.branch.opened_on %}<span style="font-size:11px; font-weight:700; color:#B94A3F; background:#fff; padding:2px 8px; border-radius:20px;">No opening date</span>{% endif %}
       <span style="font-size:12px; margin-left:auto; color:#1F3B4D;">Sales Actual <strong>{{ group.total_actual|floatformat:3 }}</strong></span>
     </div>
     <div id="audit-group-{{ forloop.counter }}" style="display:none;">
@@ -83,38 +83,7 @@
   {% empty %}
   <div style="margin-top:16px; color:#8A8578; font-size:13px;">No entries found</div>
   {% endfor %}
-  {% if branch_groups|length > 10 %}
-  <div style="margin-top:16px; text-align:center;">
-    <button type="button" class="btn secondary" id="showMoreBranchesBtn" onclick="showMoreBranches()">Show More Branches</button>
-  </div>
-  {% endif %}
 </div>
-
-<script>
-const BRANCH_STEPS = [10, 15, 20, 25];
-let branchStepIndex = 0;
-
-function updateBranchVisibility(){
-  const items = document.querySelectorAll('.branch-item');
-  const limit = branchStepIndex < BRANCH_STEPS.length ? BRANCH_STEPS[branchStepIndex] : Infinity;
-  items.forEach(el => {
-    const idx = parseInt(el.dataset.index, 10);
-    el.style.display = idx < limit ? '' : 'none';
-  });
-  const btn = document.getElementById('showMoreBranchesBtn');
-  if(btn){
-    btn.style.display = (limit >= items.length) ? 'none' : '';
-  }
-}
-function showMoreBranches(){
-  branchStepIndex++;
-  updateBranchVisibility();
-}
-
-document.addEventListener('DOMContentLoaded', function(){
-  updateBranchVisibility();
-});
-</script>
 
 <script>
 function showAuditTab(name){
